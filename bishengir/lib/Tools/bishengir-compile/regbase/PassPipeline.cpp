@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipeline.h"
+#include "../CompileResultDialects.h"
+#include "bishengir/Compiler/ModuleResult.h"
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipelineV2.h"
 
 #include "bishengir/Config/bishengir-config.h"
@@ -683,6 +685,10 @@ public:
     return "Compile BiShengIR module to binary with the regbase pipeline.";
   }
 
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registerCompileResultDialects(registry);
+  }
+
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
     BiShengIRCompileMainConfig config;
@@ -712,9 +718,15 @@ public:
     // TODO now
     BiShengIRCompileMainConfig::collectHIVMCArgs(config);
 
-    if (failed(runRegBasePipeline(moduleOp, config))) {
+    auto compile =
+        [&](OwningOpRef<ModuleOp> input) -> FailureOr<OwningOpRef<ModuleOp>> {
+      registerDriverTranslations(*input->getContext());
+      if (failed(runRegBasePipeline(*input, config)))
+        return failure();
+      return std::move(input);
+    };
+    if (failed(compiler::runIsolatedCompile(moduleOp, compile)))
       signalPassFailure();
-    }
   }
 
 protected:

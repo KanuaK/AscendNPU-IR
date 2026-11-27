@@ -1,6 +1,5 @@
 add_bishengir_library(BiShengIRRetriablePassManager
   DiagnosticUtils.cpp
-  ModuleResult.cpp
   OverFlowPolicyBase.cpp
   RetriablePassManager.cpp
   TuningRetryPolicy.cpp
@@ -12,6 +11,7 @@ add_bishengir_library(BiShengIRRetriablePassManager
   BiShengIROptionsIncGen
 
   LINK_LIBS PUBLIC
+  BiShengIRCompilerModule
   BiShengIRPass
   BiShengIRTransform
 )
