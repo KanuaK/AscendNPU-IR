@@ -23,6 +23,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "gtest/gtest.h"
+#include <tuple>
 
 using namespace mlir;
 namespace {
@@ -68,6 +69,45 @@ TEST(CompilerInput, TiledAddAndTwoCallsToOneDebugDeclaration) {
   EXPECT_EQ(adds, 1u);
   EXPECT_EQ(barriers, 1u);
   EXPECT_EQ(prints, 2u);
+}
+
+TEST(CompilerInput, TritonLauncherAndKernelAgreeOnHiddenArgumentOrder) {
+  DialectRegistry registry;
+  registry.insert<func::FuncDialect, hacc::HACCDialect>();
+  MLIRContext context(registry);
+  context.getOrLoadDialect<hacc::HACCDialect>();
+  for (auto [target, disabled, expected] :
+       {std::tuple{"Ascend910B4", false, true},
+        std::tuple{"Ascend910B4", true, false},
+        std::tuple{"Ascend950PR_9579", true, false}}) {
+    auto module = parseSourceString<ModuleOp>(R"mlir(
+      func.func @kernel(%lock: memref<?xi8>, %ws: memref<?xi8>, %x: memref<?xf32>)
+          attributes {global_kernel, SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64} {
+        return
+      })mlir",
+                                              &context);
+    ASSERT_TRUE(module);
+    hacc::utils::setTargetDevice(*module,
+                                 hacc::symbolizeTargetDeviceEnum(target));
+    PassManager pm(&context);
+    pm.addPass(bishengir::compiler::createImportStandardKernelPass(disabled));
+    ASSERT_TRUE(succeeded(pm.run(*module)));
+    auto entry = module->lookupSymbol<func::FuncOp>("kernel");
+    unsigned base = expected ? 1 : 0;
+    ASSERT_EQ(entry.getNumArguments(), 3u + base);
+    if (expected) {
+      EXPECT_TRUE(entry.getArgument(0).getType().isInteger(64));
+      EXPECT_TRUE(hacc::utils::isKernelArg(entry, 0,
+                                           hacc::KernelArgType::kFFTSBaseAddr));
+    }
+    EXPECT_TRUE(hacc::utils::isKernelArg(entry, base,
+                                         hacc::KernelArgType::kSyncBlockLock));
+    EXPECT_TRUE(hacc::utils::isKernelArg(entry, base + 1,
+                                         hacc::KernelArgType::kWorkspace));
+    EXPECT_TRUE(cast<MemRefType>(entry.getArgument(base + 2).getType())
+                    .getElementType()
+                    .isF32());
+  }
 }
 
 TEST(CompilerInput, NonSplatReshapeExtentsRemainShapeMetadata) {

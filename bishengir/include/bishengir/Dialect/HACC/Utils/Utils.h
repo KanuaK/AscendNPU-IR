@@ -101,6 +101,10 @@ std::optional<HostFuncType> getHostFuncType(Operation *func);
 /// `argType`.
 bool isKernelArg(Operation *func, unsigned argIdx, KernelArgType argType);
 
+/// Insert the hidden i64 FFTS base address at the given ABI position. Return
+/// whether the signature changed. Existing argument attributes move with it.
+bool insertFFTSBaseAddress(func::FuncOp function, unsigned index);
+
 /// Return the function argument has `hacc.arg_type` of`argType`.
 std::optional<BlockArgument> getBlockArgument(func::FuncOp funcOp,
                                               KernelArgType argType);

@@ -47,7 +47,7 @@ static void markArgument(func::FuncOp function, unsigned index,
 } // namespace
 
 llvm::LogicalResult
-bishengir::frontend::importTritonKernelABI(ModuleOp module) {
+bishengir::frontend::importTritonKernelABI(ModuleOp module, bool prependFFTS) {
   SmallVector<KernelEntry> entries;
   auto status = module.walk([&](func::FuncOp function) {
     if (!function->hasAttr("global_kernel"))
@@ -66,6 +66,23 @@ bishengir::frontend::importTritonKernelABI(ModuleOp module) {
       function.emitOpError(
           "workspace and sync-block lock must use distinct arguments");
       return WalkResult::interrupt();
+    }
+    if (prependFFTS) {
+      for (unsigned i = 0; i < function.getNumArguments(); ++i) {
+        if (hacc::utils::isKernelArg(function, i,
+                                     hacc::KernelArgType::kFFTSBaseAddr) &&
+            (i != 0 || !function.getArgumentTypes()[i].isInteger(64) ||
+             entry.lock == i || entry.workspace == i)) {
+          function.emitOpError(
+              "expected a distinct leading i64 FFTS base address");
+          return WalkResult::interrupt();
+        }
+      }
+      if (!SymbolTable::symbolKnownUseEmpty(function, module)) {
+        function.emitOpError(
+            "cannot change a referenced Triton entry signature");
+        return WalkResult::interrupt();
+      }
     }
     entries.push_back(entry);
     return WalkResult::advance();
@@ -140,6 +157,8 @@ bishengir::frontend::importTritonKernelABI(ModuleOp module) {
     if (entry.lock)
       markArgument(entry.function, *entry.lock,
                    hacc::KernelArgType::kSyncBlockLock);
+    if (prependFFTS)
+      hacc::utils::insertFFTSBaseAddress(entry.function, 0);
   }
   if (hacc::utils::isMemBasedArch(module))
     module->setAttr(mlir::utils::kMemrefAsPtr,

@@ -108,6 +108,22 @@ bool isKernelArg(Operation *func, unsigned argIdx, KernelArgType argType) {
   return haccFunction.isKernelArg(argIdx, argType);
 }
 
+bool insertFFTSBaseAddress(func::FuncOp function, unsigned index) {
+  assert(index <= function.getNumArguments());
+  if (index < function.getNumArguments() &&
+      isKernelArg(function, index, KernelArgType::kFFTSBaseAddr))
+    return false;
+  OpBuilder builder(function.getContext());
+  auto role = createHACCKernelArgAttr(function.getContext(),
+                                      KernelArgType::kFFTSBaseAddr);
+  auto loc = !function.isDeclaration() && index < function.getNumArguments()
+                 ? function.getArgument(index).getLoc()
+                 : function.getLoc();
+  function.insertArgument(index, builder.getI64Type(),
+                          builder.getDictionaryAttr({role}), loc);
+  return true;
+}
+
 std::optional<BlockArgument> getBlockArgument(func::FuncOp funcOp,
                                               KernelArgType argType) {
   auto blockArgs = funcOp.getArguments();

@@ -139,7 +139,8 @@ void buildV2HIRPipeline(OpPassManager &pm,
             !config.getEnableSimdSimtMixCompile(),
         [&](OpPassManager &input) {
           hfusion::regbase::buildHFusionPipelines(input, *options);
-        });
+        },
+        config.getDisableFFTS());
   }
 
   if (config.getEnableHIVMCompile()) {

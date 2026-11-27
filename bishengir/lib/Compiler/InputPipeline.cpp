@@ -10,6 +10,7 @@
 #include "bishengir/Conversion/Compute/TensorCompute.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Frontend/TritonKernel.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -66,6 +67,7 @@ class ImportStandardKernel final
     : public PassWrapper<ImportStandardKernel, OperationPass<ModuleOp>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ImportStandardKernel)
+  explicit ImportStandardKernel(bool disableFFTS) : disableFFTS(disableFFTS) {}
   StringRef getArgument() const final {
     return "import-standard-triton-kernel";
   }
@@ -97,20 +99,26 @@ public:
             return !hasTensorResult(op) || isReshapeShape(constant);
           return !hasTensorResult(op);
         });
+    auto device = hacc::utils::getTargetDevice(module);
+    bool prependFFTS =
+        !disableFFTS && device && hacc::utils::isFFTSSupportedArch(*device);
     if (failed(frontend::importTritonDebugCalls(module)) ||
         failed(applyPartialConversion(module, target, std::move(patterns))) ||
-        failed(frontend::importTritonKernelABI(module)))
+        failed(frontend::importTritonKernelABI(module, prependFFTS)))
       signalPassFailure();
   }
+
+private:
+  bool disableFFTS;
 };
 
 class SelectKernelFrontend final
     : public PassWrapper<SelectKernelFrontend, OperationPass<ModuleOp>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SelectKernelFrontend)
-  explicit SelectKernelFrontend(OpPassManager compat)
+  SelectKernelFrontend(OpPassManager compat, bool disableFFTS)
       : compatibility(std::move(compat)) {
-    standard.addPass(createImportStandardKernelPass());
+    standard.addPass(createImportStandardKernelPass(disableFFTS));
   }
   void getDependentDialects(DialectRegistry &registry) const final {
     standard.getDependentDialects(registry);
@@ -190,16 +198,18 @@ bool canImportStandardKernel(ModuleOp module) {
 
 void addInputPipeline(
     OpPassManager &pm, bool preTiled,
-    llvm::function_ref<void(OpPassManager &)> addCompatibility) {
+    llvm::function_ref<void(OpPassManager &)> addCompatibility,
+    bool disableFFTS) {
   if (!preTiled) {
     addCompatibility(pm);
     return;
   }
   OpPassManager compatibility(ModuleOp::getOperationName());
   addCompatibility(compatibility);
-  pm.addPass(std::make_unique<SelectKernelFrontend>(std::move(compatibility)));
+  pm.addPass(std::make_unique<SelectKernelFrontend>(std::move(compatibility),
+                                                    disableFFTS));
 }
-std::unique_ptr<Pass> createImportStandardKernelPass() {
-  return std::make_unique<ImportStandardKernel>();
+std::unique_ptr<Pass> createImportStandardKernelPass(bool disableFFTS) {
+  return std::make_unique<ImportStandardKernel>(disableFFTS);
 }
 } // namespace bishengir::compiler

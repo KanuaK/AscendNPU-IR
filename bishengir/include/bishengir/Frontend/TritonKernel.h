@@ -41,7 +41,11 @@ llvm::LogicalResult importTritonDebugCalls(mlir::ModuleOp module);
 /// to HACC ABI attributes; propagate the target's memref argument convention.
 /// Run after import of calls that materialize device custom operations.
 /// Validate all hidden argument indices before changing argument attributes.
-llvm::LogicalResult importTritonKernelABI(mlir::ModuleOp module);
+/// When requested by the launcher, prepend the FFTS address after labeling
+/// the original adapter operands. The graph frontend inserts it in its own
+/// stage.
+llvm::LogicalResult importTritonKernelABI(mlir::ModuleOp module,
+                                          bool prependFFTS = false);
 } // namespace bishengir::frontend
 
 #endif // BISHENGIR_FRONTEND_TRITONKERNEL_H

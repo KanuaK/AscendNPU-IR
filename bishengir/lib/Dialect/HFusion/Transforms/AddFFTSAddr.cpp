@@ -73,19 +73,8 @@ public:
   }
 
   void addFFTSBaseAddressToFuncParam(func::FuncOp funcOp, size_t startIdx) {
-    if (hacc::utils::isKernelArg(funcOp, startIdx,
-                                 hacc::KernelArgType::kFFTSBaseAddr))
+    if (!hacc::utils::insertFFTSBaseAddress(funcOp, startIdx))
       return;
-
-    OpBuilder opBuilder(funcOp.getContext());
-    // add argument && annotate
-    auto loc = funcOp.getArgument(startIdx).getLoc();
-    IntegerType argumentType = opBuilder.getIntegerType(64);
-    NamedAttribute fftsBaseAddressAttr = hacc::createHACCKernelArgAttr(
-        opBuilder.getContext(), hacc::KernelArgType::kFFTSBaseAddr);
-    DictionaryAttr dictAttrs = opBuilder.getDictionaryAttr(
-        SmallVector<NamedAttribute>{fftsBaseAddressAttr});
-    funcOp.insertArgument(startIdx, argumentType, dictAttrs, loc);
     updateUsedFuncCalls(funcOp, startIdx);
   }
 

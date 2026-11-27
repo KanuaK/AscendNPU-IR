@@ -97,7 +97,8 @@ void buildBiShengHIRPipeline(OpPassManager &pm,
         config.getEnableTritonKernelCompile() && config.getEnableHIVMCompile(),
         [&](OpPassManager &input) {
           hfusion::buildHFusionPipelines(input, *options);
-        });
+        },
+        config.getDisableFFTS());
   }
 
   if (config.getEnableHIVMCompile()) {

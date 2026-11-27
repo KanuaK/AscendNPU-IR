@@ -24,8 +24,10 @@ bool canImportStandardKernel(mlir::ModuleOp module);
 /// compatibility pipeline owns legacy calls, graph formation and graph tiling.
 void addInputPipeline(
     mlir::OpPassManager &pm, bool preTiled,
-    llvm::function_ref<void(mlir::OpPassManager &)> addCompatibility);
+    llvm::function_ref<void(mlir::OpPassManager &)> addCompatibility,
+    bool disableFFTS = false);
 /// Freestanding entry point for inputs in the standard pre-tiled contract.
-std::unique_ptr<mlir::Pass> createImportStandardKernelPass();
+std::unique_ptr<mlir::Pass>
+createImportStandardKernelPass(bool disableFFTS = false);
 } // namespace bishengir::compiler
 #endif
