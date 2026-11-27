@@ -5,12 +5,12 @@
 // HOST: arith.constant 256 : index
 // HOST-LABEL: @second_infer_workspace_shape_function
 // HOST: arith.constant 512 : index
-// DEVICE-DAG: #[[FIRST:[a-zA-Z0-9_]+]] = affine_map<(d0)[s0] -> (d0 * 256 + s0)>
-// DEVICE-DAG: #[[SECOND:[a-zA-Z0-9_]+]] = affine_map<(d0)[s0] -> (d0 * 512 + s0)>
+// DEVICE-DAG: #[[$FIRST:[a-zA-Z0-9_]+]] = affine_map<(d0)[s0] -> (d0 * 256 + s0)>
+// DEVICE-DAG: #[[$SECOND:[a-zA-Z0-9_]+]] = affine_map<(d0)[s0] -> (d0 * 512 + s0)>
 // DEVICE-LABEL: func.func @first(
-// DEVICE: affine.apply #[[FIRST]]
+// DEVICE: affine.apply #[[$FIRST]]
 // DEVICE-LABEL: func.func @second(
-// DEVICE: affine.apply #[[SECOND]]
+// DEVICE: affine.apply #[[$SECOND]]
 module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
   func.func @first(%ws: memref<?xi8>) -> memref<256xi8> {
     %zero = arith.constant 0 : index

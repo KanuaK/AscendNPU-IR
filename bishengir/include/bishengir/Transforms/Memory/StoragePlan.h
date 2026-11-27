@@ -18,8 +18,8 @@ class MemRefType;
 }
 
 namespace bishengir::memory {
-/// Number of addressable elements from the start of this allocation through
-/// the last element touched by its static layout, including offset and gaps.
+/// Storage elements required by a static layout. Strided layouts include
+/// offsets and gaps. Tiled layouts reserve their physical bounding shape.
 llvm::FailureOr<int64_t> getStaticStorageElements(mlir::MemRefType type);
 
 /// Storage span for a contiguous, statically shaped buffer. Pack elements at

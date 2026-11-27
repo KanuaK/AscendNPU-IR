@@ -674,12 +674,14 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     bool useV2 =
         npu::getDefaultHIVMPipeline(arch) == npu::DefaultHIVMPipeline::kV2;
     // A pre-tiled standard kernel can go directly through the native HIVM
-    // vectorizer. Resolve the version once so tensor and final phases agree.
+    // vectorizer. Explicit mixed-CV and CV-pipelining requests use the A5
+    // pipeline that implements them. Resolve before splitting the stages.
     if (!useV2 && hivm::v2::isSupportedTarget(config.getTarget()) &&
         config.getEnableTritonKernelCompile() &&
         config.getEnableHfusionCompile() && config.getEnableHIVMCompile() &&
         !config.getPureSimt() && !config.getEnableSimdSimtMixCompile() &&
-        !config.getCompileHost() && !config.getDisableHfusionVectorize())
+        !config.getCompileHost() && !config.getDisableHfusionVectorize() &&
+        !config.getEnableMixedCV() && !config.getUsePipelinev2())
       useV2 = compiler::canImportStandardKernel(mod);
     config.setUsePipelineVersion(useV2 ? 2 : 1);
   }

@@ -1663,8 +1663,9 @@ bool MemPlan::InplaceStallPipeline(Value gen, Value kill,
   return false;
 }
 
-bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
-                            const Value &killBuffer) const {
+bool mlir::hivm::canReuseHIVMBuffer(Operation *op, Value genBuffer,
+                                    Value killBuffer,
+                                    bool restrictInplaceAsISA) {
   auto hivmOp = dyn_cast<hivm::HIVMStructuredOp>(op);
   if (!hivmOp || !isReusableByOffset(hivmOp))
     return false;
@@ -1751,6 +1752,7 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
   DenseMap<Operation *, bool> hasTouchOp;
   inplaceList.insert(inplaceList.end(), inplacePairList.begin(),
                      inplacePairList.end());
+  addControlFlowReuse(inplaceList);
   for (auto &operationSeq : linearOperation) {
     auto it = genKillMap.find(operationSeq.get());
     if (it == genKillMap.end())
@@ -1803,7 +1805,8 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
           break;
         }
 
-        if (IsReuseHIVMOp(op, genBuffer, killBuffer) &&
+        if (canReuseHIVMBuffer(op, genBuffer, killBuffer,
+                               restrictInplaceAsISA) &&
             !InplaceStallPipeline(genBuffer, killBuffer, inplaceList)) {
           reusedKill.insert(killBuffer);
           reachableMap.unite(genBuffer, killBuffer);
@@ -4591,9 +4594,15 @@ LogicalResult PlanMemoryPass::validateUBCopyBankArch(ModuleOp moduleOp) {
 
 void PlanMemoryPass::runOnOperation() {
   ModuleOp moduleOp = getOperation();
-  if (memMode == MemPlanMode::LOCAL_MEM_PLAN &&
-      failed(validateUBCopyBankArch(moduleOp)))
-    return signalPassFailure();
+  if (memMode == MemPlanMode::LOCAL_MEM_PLAN) {
+    if (failed(validateUBCopyBankArch(moduleOp)))
+      return signalPassFailure();
+    for (auto func : moduleOp.getOps<func::FuncOp>())
+      if (!func.isExternal() && !hacc::utils::isHost(func) &&
+          !hivm::isVF(func) &&
+          failed(rotateLoopCarriedStorage(func, restrictInplaceAsISA)))
+        return signalPassFailure();
+  }
   vfInplaceReuseAnalysis = VFInplaceReuseAnalysis(moduleOp);
   // Cache per-func plan results (buffer2Offsets + preload-local roots) from
   // the first walk; the second walk uses them to populate addresses on

@@ -7,10 +7,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Transforms/Memory/StoragePlan.h"
+#include "mlir/IR/AffineMap.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include "llvm/Support/CheckedArithmetic.h"
+#include <algorithm>
 
 namespace {
 llvm::FailureOr<int64_t> getElementCount(llvm::ArrayRef<int64_t> shape) {
@@ -26,6 +28,48 @@ llvm::FailureOr<int64_t> getElementCount(llvm::ArrayRef<int64_t> shape) {
     count = *next;
   }
   return count;
+}
+// Physical coordinates of tiled layouts are either a logical coordinate,
+// its tile number, or its position inside the tile. Their order may differ
+// from the logical dimensions. The last physical tile may contain padding.
+llvm::FailureOr<int64_t> getTileExtent(mlir::AffineExpr coord,
+                                       llvm::ArrayRef<int64_t> shape,
+                                       mlir::AffineMap layout) {
+  if (auto dim = llvm::dyn_cast<mlir::AffineDimExpr>(coord))
+    return shape[dim.getPosition()];
+  auto split = llvm::dyn_cast<mlir::AffineBinaryOpExpr>(coord);
+  if (!split)
+    return llvm::failure();
+  auto dim = llvm::dyn_cast<mlir::AffineDimExpr>(split.getLHS());
+  auto divisor = llvm::dyn_cast<mlir::AffineConstantExpr>(split.getRHS());
+  if (!dim || !divisor || divisor.getValue() <= 0)
+    return llvm::failure();
+  int64_t extent = shape[dim.getPosition()];
+  int64_t tile = divisor.getValue();
+  if (coord.getKind() == mlir::AffineExprKind::FloorDiv)
+    return 1 + (extent - 1) / tile;
+  if (coord.getKind() == mlir::AffineExprKind::Mod) {
+    // A paired outer tile fixes the pitch even for a partial row. An
+    // unpaired modulo is just one bounded physical coordinate.
+    bool hasOuterTile =
+        llvm::is_contained(layout.getResults(), dim.floorDiv(tile));
+    return hasOuterTile ? tile : std::min(extent, tile);
+  }
+  return llvm::failure();
+}
+
+llvm::FailureOr<int64_t> getTiledStorageElements(mlir::MemRefType type) {
+  mlir::AffineMap map = type.getLayout().getAffineMap();
+  if (map.getNumSymbols())
+    return llvm::failure();
+  llvm::SmallVector<int64_t> physicalShape;
+  for (mlir::AffineExpr coord : map.getResults()) {
+    auto extent = getTileExtent(coord, type.getShape(), map);
+    if (llvm::failed(extent))
+      return llvm::failure();
+    physicalShape.push_back(*extent);
+  }
+  return getElementCount(physicalShape);
 }
 } // namespace
 
@@ -45,7 +89,7 @@ bishengir::memory::getStaticStorageElements(mlir::MemRefType type) {
 #else
   if (llvm::failed(type.getStridesAndOffset(strides, offset)))
 #endif
-    return llvm::failure();
+    return getTiledStorageElements(type);
   if (mlir::ShapedType::isDynamic(offset))
     return llvm::failure();
   int64_t first = offset, last = offset;

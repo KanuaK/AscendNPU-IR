@@ -17,8 +17,8 @@
 // ALL: linalg.reduce
 func.func @tagged_vs_untagged_f16(%arg0: tensor<8xf16>, %pinit: tensor<f16>,
                                   %sinit: tensor<f16>) -> (tensor<f16>, tensor<f16>) {
-  %prod = linalg.reduce {hivm.vectorize.scalarize}
-      ins(%arg0 : tensor<8xf16>) outs(%pinit : tensor<f16>) dimensions = [0]
+  %prod = linalg.reduce ins(%arg0 : tensor<8xf16>) outs(%pinit : tensor<f16>)
+      dimensions = [0] {hivm.vectorize.scalarize}
       (%in: f16, %acc: f16) {
         %m = arith.mulf %in, %acc : f16
         linalg.yield %m : f16

@@ -169,6 +169,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   OutlineAllocInVF.cpp
   OutlineCopyInVF.cpp
   PlanMemory.cpp
+  ControlFlowStorage.cpp
   RecognizeDeinterleaveOp.cpp
   RecognizeDiscontiguousStore.cpp
   ReduceRankSubview.cpp

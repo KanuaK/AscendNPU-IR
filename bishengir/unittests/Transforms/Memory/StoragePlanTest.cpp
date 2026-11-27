@@ -9,6 +9,7 @@
 #include "bishengir/Transforms/Memory/StoragePlan.h"
 #include "bishengir/Transforms/Memory/BufferLifetimes.h"
 #include "bishengir/Transforms/Memory/StorageReuse.h"
+#include "mlir/IR/AffineMap.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -27,6 +28,34 @@ using namespace bishengir::memory;
 using llvm::SmallVector;
 
 namespace {
+
+TEST(StoragePlanTest, TiledStorageIncludesPartialPhysicalRows) {
+  mlir::MLIRContext context;
+  mlir::OpBuilder builder(&context);
+  mlir::AffineExpr i, j;
+  mlir::bindDims(&context, i, j);
+  auto layout = mlir::AffineMap::get(2, 0, {i.floorDiv(4), j, i % 4}, &context);
+  auto span = [&](int64_t rows, int64_t columns) {
+    return getStaticStorageElements(
+        mlir::MemRefType::get({rows, columns}, builder.getF32Type(), layout));
+  };
+  ASSERT_EQ(*span(8, 3), 24);
+  ASSERT_EQ(*span(5, 3), 24);
+  ASSERT_EQ(*span(2, 3), 12);
+  ASSERT_EQ(*span(0, 3), 0);
+  EXPECT_TRUE(llvm::failed(span(INT64_MAX, 3)));
+}
+
+TEST(StoragePlanTest, StandaloneModuloHasNoOuterTilePadding) {
+  mlir::MLIRContext context;
+  mlir::OpBuilder builder(&context);
+  auto i = builder.getAffineDimExpr(0);
+  auto layout = mlir::AffineMap::get(1, 0, i % 1048576);
+  auto span = getStaticStorageElements(
+      mlir::MemRefType::get({2}, builder.getF32Type(), layout));
+  ASSERT_TRUE(llvm::succeeded(span));
+  EXPECT_EQ(*span, 2);
+}
 
 TEST(StoragePlanTest, PhysicalSpanIncludesLayoutOffsetGapsAndReverseStrides) {
   mlir::MLIRContext context;

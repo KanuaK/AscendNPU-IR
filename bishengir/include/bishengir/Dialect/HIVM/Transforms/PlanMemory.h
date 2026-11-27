@@ -671,6 +671,14 @@ using PlanResult = std::pair<Buffer2Offsets, DenseSet<Value>>;
 /// Collect bank conflict SE info into bank graph.
 using BankGraph = DenseMap<StorageEntry *, SmallVector<BankEdge>>;
 
+/// Whether the target permits one instruction to overwrite this input.
+bool canReuseHIVMBuffer(Operation *op, Value output, Value input,
+                        bool restrictInplaceAsISA);
+
+/// Preserve simultaneously live loop iterations when allocating static UB.
+LogicalResult rotateLoopCarriedStorage(func::FuncOp func,
+                                       bool restrictInplaceAsISA);
+
 class MemPlan {
 public:
   MemPlan(MemPlanMode planMode, bool enableGlobalReuse,
@@ -1058,6 +1066,7 @@ private:
 
   /// generate inplace list by some rules
   SmallVector<ValuePair> GenerateInplaceList();
+  void addControlFlowReuse(SmallVectorImpl<ValuePair> &pairs);
 
   /// Check if src or its paired buffer in inplaceList has multi-buffer
   /// attribute (multi-buffer num > 1).
@@ -1078,10 +1087,6 @@ private:
   /// reused.
   bool InplaceStallPipeline(Value gen, Value kill,
                             const SmallVector<ValuePair> &inplaceList);
-
-  /// the hivmop that can reuse dst address and src address in limited situation
-  bool IsReuseHIVMOp(Operation *op, const Value &genBuffer,
-                     const Value &killBuffer) const;
 
   /// Returns true if reusing root alloc `kill` for root alloc `gen` would stall
   /// the mte2/mte3 pipeline, so the reuse must be rejected.

@@ -514,11 +514,11 @@ module {
                                              %alloc8 : memref<16x16x16xf16, #hivm.address_space<gm>>,
                                              %cond: i1) {
     // CHECK-NOT: memref.alloc()
-    // CHECK: %[[CONST4:.*]] = arith.constant 24576 : i64
-    // CHECK: %[[CONST3:.*]] = arith.constant 16384 : i64
-    // CHECK: %[[CONST2:.*]] = arith.constant 8192 : i64
-    // CHECK: %[[CONST1:.*]] = arith.constant 32768 : i64
-    // CHECK: %[[CONST0:.*]] = arith.constant 0 : i64
+    // CHECK-DAG: %[[CONST4:.*]] = arith.constant 24576 : i64
+    // CHECK-DAG: %[[CONST3:.*]] = arith.constant 16384 : i64
+    // CHECK-DAG: %[[CONST2:.*]] = arith.constant 8192 : i64
+    // CHECK-DAG: %[[CONST1:.*]] = arith.constant 32768 : i64
+    // CHECK-DAG: %[[CONST0:.*]] = arith.constant 0 : i64
     // CHECK: hivm.hir.pointer_cast(%[[CONST0]])
     %alloc1 = memref.alloc() : memref<16x16x16xf16, #hivm.address_space<ub>>
     // CHECK: hivm.hir.pointer_cast(%[[CONST1]])
@@ -3158,4 +3158,21 @@ func.func @local_span_overflows_bits() {
   // expected-error @below {{storage span exceeds the supported bit range}}
   %buffer = memref.alloc() : memref<576460752303423488xi32, #hivm.address_space<ub>>
   return
+}
+
+// -----
+
+module {
+  func.func @conditional_result_without_first_write(%take: i1, %src: memref<16xf32, #hivm.address_space<gm>>) -> memref<16xf32, #hivm.address_space<ub>> {
+    %selected = scf.if %take -> (memref<16xf32, #hivm.address_space<ub>>) {
+      %a = memref.alloc() : memref<16xf32, #hivm.address_space<ub>>
+      hivm.hir.load ins(%src : memref<16xf32, #hivm.address_space<gm>>) outs(%a : memref<16xf32, #hivm.address_space<ub>>)
+      scf.yield %a : memref<16xf32, #hivm.address_space<ub>>
+    } else {
+      // expected-error@+1 {{'memref.alloc' op error: read before first write}}
+      %b = memref.alloc() : memref<16xf32, #hivm.address_space<ub>>
+      scf.yield %b : memref<16xf32, #hivm.address_space<ub>>
+    }
+    return %selected : memref<16xf32, #hivm.address_space<ub>>
+  }
 }
