@@ -30,6 +30,7 @@
 #include "bishengir/Dialect/Scope/Transforms/Passes.h"
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
 #include "bishengir/Transforms/Passes.h"
+#include "bishengir/Transforms/Sync/Synchronization.h"
 
 #include "mlir/Dialect/SCF/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
@@ -52,71 +53,40 @@ constantizeBufferSizeOpts(const HIVMPipelineOptions &pipelineOpts) {
   return opts;
 }
 
-static MarkRealCoreTypeOptions
-markCoreTypeOpts(const HIVMPipelineOptions &pipelineOpts,
-                 bool removeCoreTypeAttrs = false) {
-  MarkRealCoreTypeOptions opts;
-  opts.enablePreload = pipelineOpts.enablePreload;
-  opts.workspaceMultiBufferNum = pipelineOpts.setWorkspaceMultibuffer;
-  opts.removeCoreTypeAttrs = removeCoreTypeAttrs;
-  return opts;
-}
-
 static void
 hivmNormSyncPipeline(OpPassManager &pm,
                      const HIVMPipelineOptions &hivmPipelineOptions) {
-  if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
-      !hivmPipelineOptions.enableHIVMInjectBarrierAllSync &&
-      !hivmPipelineOptions.disableHIVMAutoInjectSync) {
-    GraphSyncSolverOptions gssOptions;
-    gssOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
-    gssOptions.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
-    pm.nest<func::FuncOp>().addPass(createGraphSyncSolverPass(gssOptions));
-  } else if (!hivmPipelineOptions.disableHIVMAutoInjectSync) {
-    InjectSyncOptions syncOptions;
-    syncOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
-    syncOptions.assumeAliveLoops =
-        hivmPipelineOptions.enableHIVMAssumeAliveLoops;
-    if (hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
-      syncOptions.syncMode = SyncMode::BARRIERALL;
-    }
-    pm.nest<func::FuncOp>().addPass(createInjectSyncPass(syncOptions));
-  }
+  using namespace bishengir::sync;
+  IntraCoreOptions sync;
+  if (hivmPipelineOptions.disableHIVMAutoInjectSync)
+    sync.mode = IntraCoreMode::Explicit;
+  else if (hivmPipelineOptions.enableHIVMInjectBarrierAllSync)
+    sync.mode = IntraCoreMode::BarrierAll;
+  else if (!hivmPipelineOptions.enableHIVMGraphSyncSolver)
+    sync.mode = IntraCoreMode::Legacy;
+  sync.useUnitFlags = hivmPipelineOptions.enableHIVMUnitFlagSync;
+  sync.assumeAliveLoops = hivmPipelineOptions.enableHIVMAssumeAliveLoops;
+  sync.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
+  addIntraCoreSynchronization(pm, sync);
 }
 
 static void
 hivmCrossCoreSyncPipeline(OpPassManager &pm,
                           const HIVMPipelineOptions &hivmPipelineOptions) {
-  // Mark operations that could write to a shared memory (gm-workspace/ub) with
-  // core-type attributes so they get be recognized by cross-core/block
-  // synchronization passes.
-  // Canonicalize first, since some ops may be rewritten or removed.
+  using namespace bishengir::sync;
+  CrossCoreOptions sync;
+  sync.preload = hivmPipelineOptions.enablePreload;
+  sync.workspaceMultiBufferCount = hivmPipelineOptions.setWorkspaceMultibuffer;
+  sync.blockAll = hivmPipelineOptions.enableHIVMInjectBlockAllSync;
+  sync.disableAutoInjectBlockSync =
+      hivmPipelineOptions.disableAutoInjectBlockSync;
+  sync.assumeAliveLoops = hivmPipelineOptions.enableHIVMAssumeAliveLoops;
+  sync.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
+  if (!hivmPipelineOptions.enableHIVMCrossCoreGSS || sync.blockAll ||
+      sync.disableAutoInjectBlockSync)
+    sync.mode = CrossCoreMode::Legacy;
   canonicalizationHIVMPipeline(pm);
-  pm.addPass(createMarkRealCoreTypePass(markCoreTypeOpts(hivmPipelineOptions)));
-  if (hivmPipelineOptions.enableHIVMCrossCoreGSS &&
-      !hivmPipelineOptions.enableHIVMInjectBlockAllSync &&
-      !hivmPipelineOptions.disableAutoInjectBlockSync) {
-    CrossCoreGSSOptions crossCoreGSSOptions;
-    crossCoreGSSOptions.solverVersion =
-        hivmPipelineOptions.hivmSyncSolverVersion;
-    pm.nest<func::FuncOp>().addPass(
-        createCrossCoreGSSPass(crossCoreGSSOptions));
-  } else {
-    InjectBlockSyncOptions blockSyncOption;
-    blockSyncOption.blockAllSync =
-        hivmPipelineOptions.enableHIVMInjectBlockAllSync;
-    blockSyncOption.assumeAliveLoops =
-        hivmPipelineOptions.enableHIVMAssumeAliveLoops;
-    blockSyncOption.disableAutoInjectBlockSync =
-        hivmPipelineOptions.disableAutoInjectBlockSync;
-    pm.nest<func::FuncOp>().addPass(createInjectBlockSyncPass(blockSyncOption));
-  }
-  // Clear inserted core-type attributes as they are not needed for other
-  // passes. Note that they are only inserted by mark-real-core-type pass so
-  // it's safe to remove them. And after split-mix-kernel pass, they are not
-  // needed.
-  pm.addPass(createMarkRealCoreTypePass(
-      markCoreTypeOpts(hivmPipelineOptions, /*removeCoreTypeAttrs=*/true)));
+  addCrossCoreSynchronization(pm, sync);
 }
 
 static void

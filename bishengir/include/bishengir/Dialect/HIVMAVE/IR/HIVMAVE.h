@@ -9,7 +9,6 @@
 #ifndef BISHENGIR_DIALECT_AVE_IR_AVE_H
 #define BISHENGIR_DIALECT_AVE_IR_AVE_H
 
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"

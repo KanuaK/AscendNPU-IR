@@ -23,9 +23,9 @@
 #ifndef BISHENGIR_DIALECT_HIVM_TRANSFORMS_MSPARTITIONER_H
 #define BISHENGIR_DIALECT_HIVM_TRANSFORMS_MSPARTITIONER_H
 
-#include "bishengir/Dialect/HIVM/Utils/PipeSchedule/Alg/Sms/SmsScheduler.h"
 #include "bishengir/Dialect/HIVM/Utils/PipeSchedule/MsDagBuilder.h"
 #include "bishengir/Dialect/HIVM/Utils/WorkItem.h"
+#include "bishengir/Transforms/Schedule/SmsScheduler.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"

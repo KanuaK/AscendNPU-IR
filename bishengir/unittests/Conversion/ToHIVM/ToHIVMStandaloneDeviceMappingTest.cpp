@@ -1,0 +1,454 @@
+//===- ToHIVMStandaloneDeviceMappingTest.cpp - Standalone ToHIVM tests ----===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Exercises bishengir::populateLinalgToHIVM without linking or registering the
+// HFusion dialect or HFusion compatibility mapping library.
+//
+//===----------------------------------------------------------------------===//
+
+#include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
+
+#include "bishengir/Dialect/Annotation/IR/Annotation.h"
+#include "bishengir/Dialect/HACC/IR/HACC.h"
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/Scope/IR/Scope.h"
+
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+#include "mlir/Transforms/DialectConversion.h"
+
+#include "gtest/gtest.h"
+
+#include <atomic>
+#include <thread>
+#include <vector>
+
+using namespace mlir;
+
+namespace {
+
+void registerStandaloneDialects(DialectRegistry &registry) {
+  registry.insert<affine::AffineDialect, annotation::AnnotationDialect,
+                  arith::ArithDialect, bufferization::BufferizationDialect,
+                  func::FuncDialect, hacc::HACCDialect, hivm::HIVMDialect,
+                  linalg::LinalgDialect, memref::MemRefDialect, scf::SCFDialect,
+                  scope::ScopeDialect, tensor::TensorDialect>();
+}
+
+OwningOpRef<ModuleOp> parseModule(MLIRContext &ctx, StringRef ir) {
+  auto module = parseSourceString<ModuleOp>(ir, &ctx);
+  EXPECT_TRUE(static_cast<bool>(module));
+  if (module)
+    EXPECT_TRUE(succeeded(verify(*module)));
+  return module;
+}
+
+template <typename OpTy> unsigned countOps(ModuleOp module) {
+  unsigned count = 0;
+  module.walk([&](OpTy) { ++count; });
+  return count;
+}
+
+unsigned countLinalgOps(ModuleOp module) {
+  unsigned count = 0;
+  module.walk([&](Operation *op) {
+    if (op->getDialect() && op->getDialect()->getNamespace() == "linalg")
+      ++count;
+  });
+  return count;
+}
+
+LogicalResult runStandaloneMapping(ModuleOp module,
+                                   bishengir::DeviceMappingOptions options) {
+  RewritePatternSet patterns(module.getContext());
+  ConversionTarget target(*module.getContext());
+  bishengir::populateLinalgToHIVM(patterns, target, options);
+  return applyPartialConversion(module, target, std::move(patterns));
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, StandardElementwiseAndDataMovement) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+
+  constexpr StringLiteral kIR = R"mlir(
+module {
+  func.func @ordinary_linalg(
+      %a: tensor<8x16xf32>, %b: tensor<8x16xf32>, %s: f32,
+      %v: tensor<16xf32>, %out: tensor<8x16xf32>, %t_out: tensor<16x8xf32>)
+      -> (tensor<8x16xf32>, tensor<16x8xf32>) {
+    %e0 = linalg.elemwise_unary {fun = #linalg.unary_fn<exp>}
+        ins(%a : tensor<8x16xf32>) outs(%out : tensor<8x16xf32>) -> tensor<8x16xf32>
+    %e1 = linalg.elemwise_unary {fun = #linalg.unary_fn<negf>}
+        ins(%e0 : tensor<8x16xf32>) outs(%out : tensor<8x16xf32>) -> tensor<8x16xf32>
+    %e2 = linalg.elemwise_binary {fun = #linalg.binary_fn<add>}
+        ins(%s, %e1 : f32, tensor<8x16xf32>) outs(%out : tensor<8x16xf32>) -> tensor<8x16xf32>
+    %brc = linalg.broadcast ins(%v : tensor<16xf32>) outs(%out : tensor<8x16xf32>)
+        dimensions = [0]
+    %sum = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+        ins(%e2, %brc : tensor<8x16xf32>, tensor<8x16xf32>) outs(%out : tensor<8x16xf32>) -> tensor<8x16xf32>
+    %filled = linalg.fill ins(%s : f32) outs(%out : tensor<8x16xf32>) -> tensor<8x16xf32>
+    %copied = linalg.copy ins(%sum : tensor<8x16xf32>) outs(%filled : tensor<8x16xf32>) -> tensor<8x16xf32>
+    %tr = linalg.transpose ins(%copied : tensor<8x16xf32>) outs(%t_out : tensor<16x8xf32>)
+        permutation = [1, 0]
+    annotation.mark %tr {transpose_without_align} : tensor<16x8xf32>
+    return %copied, %tr : tensor<8x16xf32>, tensor<16x8xf32>
+  }
+}
+)mlir";
+
+  auto module = parseModule(ctx, kIR);
+  ASSERT_TRUE(succeeded(
+      runStandaloneMapping(*module, bishengir::DeviceMappingOptions{})));
+  EXPECT_TRUE(succeeded(verify(*module)));
+  EXPECT_EQ(countLinalgOps(*module), 0u);
+  EXPECT_EQ(countOps<hivm::VExpOp>(*module), 1u);
+  EXPECT_EQ(countOps<hivm::VMulOp>(*module), 2u);
+  EXPECT_EQ(countOps<hivm::VAddOp>(*module), 1u);
+  EXPECT_EQ(countOps<hivm::VBrcOp>(*module), 2u);
+  EXPECT_EQ(countOps<hivm::CopyOp>(*module), 1u);
+  EXPECT_EQ(countOps<hivm::VTransposeOp>(*module), 1u);
+
+  module->walk(
+      [](hivm::VTransposeOp trOp) { EXPECT_TRUE(trOp.getDisableAlign()); });
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, UnsignedBinaryTargetDifferentiation) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+
+  constexpr StringLiteral kIR = R"mlir(
+module {
+  func.func @unsigned_binary(%a: tensor<16xi32>, %b: tensor<16xi32>, %out: tensor<16xi32>)
+      -> (tensor<16xi32>, tensor<16xi32>, tensor<16xi32>) {
+    %0 = linalg.elemwise_binary {fun = #linalg.binary_fn<div_unsigned>}
+        ins(%a, %b : tensor<16xi32>, tensor<16xi32>) outs(%out : tensor<16xi32>) -> tensor<16xi32>
+    %1 = linalg.elemwise_binary {fun = #linalg.binary_fn<max_unsigned>}
+        ins(%a, %b : tensor<16xi32>, tensor<16xi32>) outs(%out : tensor<16xi32>) -> tensor<16xi32>
+    %2 = linalg.elemwise_binary {fun = #linalg.binary_fn<min_unsigned>}
+        ins(%a, %b : tensor<16xi32>, tensor<16xi32>) outs(%out : tensor<16xi32>) -> tensor<16xi32>
+    return %0, %1, %2 : tensor<16xi32>, tensor<16xi32>, tensor<16xi32>
+  }
+}
+)mlir";
+
+  auto regMod = parseModule(ctx, kIR);
+  bishengir::DeviceMappingOptions regOpts;
+  regOpts.registerBased = true;
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*regMod, regOpts)));
+  EXPECT_TRUE(succeeded(verify(*regMod)));
+  regMod->walk([](hivm::VDivOp op) { EXPECT_FALSE(op.getIsSigned()); });
+  regMod->walk([](hivm::VMaxOp op) { EXPECT_FALSE(op.getIsSigned()); });
+  regMod->walk([](hivm::VMinOp op) { EXPECT_FALSE(op.getIsSigned()); });
+
+  auto memMod = parseModule(ctx, kIR);
+  bishengir::DeviceMappingOptions memOpts;
+  memOpts.registerBased = false;
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*memMod, memOpts)));
+  EXPECT_TRUE(succeeded(verify(*memMod)));
+  EXPECT_EQ(countOps<hivm::VDivOp>(*memMod), 0u);
+  EXPECT_EQ(countOps<hivm::VMinOp>(*memMod), 0u);
+  EXPECT_EQ(countOps<hivm::VMaxOp>(*memMod), 0u);
+  EXPECT_EQ(countOps<arith::DivUIOp>(*memMod), 1u);
+  EXPECT_EQ(countOps<arith::MinUIOp>(*memMod), 1u);
+  EXPECT_EQ(countOps<arith::MaxUIOp>(*memMod), 1u);
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, ReductionTargetAndMixedPrecision) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+
+  constexpr StringLiteral kMaxUIReduce = R"mlir(
+module {
+  func.func @reduce_maxui(%src: tensor<8x16xi32>, %init: tensor<8xi32>) -> tensor<8xi32> {
+    %neutral = arith.constant 0 : i32
+    %zeros = linalg.fill ins(%neutral : i32) outs(%init : tensor<8xi32>) -> tensor<8xi32>
+    %0 = linalg.reduce ins(%src : tensor<8x16xi32>) outs(%zeros : tensor<8xi32>) dimensions = [1]
+      (%in: i32, %acc: i32) {
+        %m = arith.maxui %in, %acc : i32
+        linalg.yield %m : i32
+      } {already_initialize_init}
+    return %0 : tensor<8xi32>
+  }
+}
+)mlir";
+
+  // Unsigned integer reduction succeeds on register-based targets.
+  auto regMod = parseModule(ctx, kMaxUIReduce);
+  bishengir::DeviceMappingOptions regOpts;
+  regOpts.registerBased = true;
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*regMod, regOpts)));
+  EXPECT_TRUE(succeeded(verify(*regMod)));
+  ASSERT_EQ(countOps<hivm::VReduceOp>(*regMod), 1u);
+  regMod->walk([](hivm::VReduceOp op) {
+    EXPECT_EQ(op.getArith().getReduceOp(), hivm::ReduceOperation::max);
+    EXPECT_TRUE(op.getUnsignedSrc());
+    EXPECT_TRUE(op->hasAttr("already_initialize_init"));
+  });
+
+  // MemBase keeps unsigned comparisons in the scalar region.
+  auto memMod = parseModule(ctx, kMaxUIReduce);
+  bishengir::DeviceMappingOptions memOpts;
+  memOpts.registerBased = false;
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*memMod, memOpts)));
+  EXPECT_EQ(countOps<arith::MaxUIOp>(*memMod), 1u);
+
+  // A mixed-precision combiner accumulates in f32.
+  constexpr StringLiteral kMixedPrecisionReduce = R"mlir(
+module {
+  func.func @reduce_mixed_precision(%src: tensor<8x16xf16>, %init: tensor<8xf32>) -> tensor<8xf32> {
+    %0 = linalg.reduce ins(%src : tensor<8x16xf16>) outs(%init : tensor<8xf32>) dimensions = [1]
+      (%in: f16, %acc: f32) {
+        %ext = arith.extf %in : f16 to f32
+        %sum = arith.addf %ext, %acc : f32
+        linalg.yield %sum : f32
+      }
+    return %0 : tensor<8xf32>
+  }
+}
+)mlir";
+
+  auto mixedReduceMod = parseModule(ctx, kMixedPrecisionReduce);
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*mixedReduceMod, regOpts)));
+  EXPECT_EQ(countOps<arith::ExtFOp>(*mixedReduceMod), 1u);
+  EXPECT_EQ(countOps<arith::AddFOp>(*mixedReduceMod), 1u);
+
+  // The standard named operation casts both inputs before the f32 addition.
+  constexpr StringLiteral kMixedPrecisionElemwise = R"mlir(
+module {
+  func.func @mixed_elemwise(%a: tensor<8xf16>, %b: tensor<8xf16>, %out: tensor<8xf32>) -> tensor<8xf32> {
+    %0 = linalg.elemwise_binary {fun = #linalg.binary_fn<add>}
+        ins(%a, %b : tensor<8xf16>, tensor<8xf16>) outs(%out : tensor<8xf32>) -> tensor<8xf32>
+    return %0 : tensor<8xf32>
+  }
+}
+)mlir";
+
+  auto mixedElemMod = parseModule(ctx, kMixedPrecisionElemwise);
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*mixedElemMod, memOpts)));
+  EXPECT_EQ(countOps<arith::ExtFOp>(*mixedElemMod), 2u);
+  EXPECT_EQ(countOps<arith::AddFOp>(*mixedElemMod), 1u);
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, MatmulModesAccumulatorsAndTargets) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+
+  // CoreOp mapping: mixed-precision matmul and transpose_a/transpose_b.
+  constexpr StringLiteral kCoreOpIR = R"mlir(
+module {
+  func.func @core_matmul(%a: memref<16x32xf16>, %b: memref<32x64xf16>,
+                         %at: memref<32x16xf16>, %bt: memref<64x32xf16>,
+                         %c: memref<16x64xf32>) {
+    linalg.matmul ins(%a, %b : memref<16x32xf16>, memref<32x64xf16>) outs(%c : memref<16x64xf32>)
+    linalg.matmul_transpose_a ins(%at, %b : memref<32x16xf16>, memref<32x64xf16>) outs(%c : memref<16x64xf32>)
+    linalg.matmul_transpose_b ins(%a, %bt : memref<16x32xf16>, memref<64x32xf16>) outs(%c : memref<16x64xf32>)
+    return
+  }
+}
+)mlir";
+
+  auto coreMod = parseModule(ctx, kCoreOpIR);
+  bishengir::DeviceMappingOptions coreOpts{bishengir::MatmulMapping::CoreOp,
+                                           /*registerBased=*/false};
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*coreMod, coreOpts)));
+  EXPECT_TRUE(succeeded(verify(*coreMod)));
+  EXPECT_EQ(countOps<hivm::MatmulOp>(*coreMod), 3u);
+
+  // MacroInstruction mapping: in-place accumulation vs zero-fill init inside
+  // scope.scope, plus transpose absorption difference between mem/reg targets.
+  constexpr StringLiteral kMacroIR = R"mlir(
+module {
+  func.func @macro_matmul(%a_t_src: tensor<32x16xf16>, %b: tensor<32x64xf16>,
+                          %live_acc: tensor<16x64xf32>) -> (tensor<16x64xf32>, tensor<16x64xf32>) {
+    %a_empty = tensor.empty() : tensor<16x32xf16>
+    %a = linalg.transpose ins(%a_t_src : tensor<32x16xf16>) outs(%a_empty : tensor<16x32xf16>)
+        permutation = [1, 0]
+    %res_accum = linalg.matmul {input_precision = "hf32"}
+        ins(%a, %b : tensor<16x32xf16>, tensor<32x64xf16>)
+        outs(%live_acc : tensor<16x64xf32>) -> tensor<16x64xf32>
+    %res_zero = scope.scope : () -> tensor<16x64xf32> {
+      %cst = arith.constant 0.0 : f32
+      %empty = tensor.empty() : tensor<16x64xf32>
+      %zero = linalg.fill ins(%cst : f32) outs(%empty : tensor<16x64xf32>) -> tensor<16x64xf32>
+      %m = linalg.matmul ins(%a, %b : tensor<16x32xf16>, tensor<32x64xf16>)
+          outs(%zero : tensor<16x64xf32>) -> tensor<16x64xf32>
+      scope.return %m : tensor<16x64xf32>
+    }
+    return %res_accum, %res_zero : tensor<16x64xf32>, tensor<16x64xf32>
+  }
+}
+)mlir";
+
+  auto macroMemMod = parseModule(ctx, kMacroIR);
+  bishengir::DeviceMappingOptions macroMemOpts{
+      bishengir::MatmulMapping::MacroInstruction, /*registerBased=*/false};
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*macroMemMod, macroMemOpts)));
+  EXPECT_TRUE(succeeded(verify(*macroMemMod)));
+  ASSERT_EQ(countOps<hivm::MmadL1Op>(*macroMemMod), 2u);
+
+  unsigned sawFalseInit = 0;
+  unsigned sawTrueInit = 0;
+  unsigned sawHF32 = 0;
+  macroMemMod->walk([&](hivm::MmadL1Op mmad) {
+    EXPECT_TRUE(mmad->hasAttr("a_transpose"));
+    if (mmad->hasAttr("enable_HF32"))
+      ++sawHF32;
+    if (auto cst =
+            mmad.getInitCondition().getDefiningOp<arith::ConstantIntOp>()) {
+      if (cst.value() == 0)
+        ++sawFalseInit;
+      else if (cst.value() == 1)
+        ++sawTrueInit;
+    }
+  });
+  EXPECT_EQ(sawFalseInit, 1u);
+  EXPECT_EQ(sawTrueInit, 1u);
+  EXPECT_EQ(sawHF32, 1u);
+
+  // On register-based targets, transpose is emitted as hivm.hir.vtranspose and
+  // not absorbed into a_transpose.
+  auto macroRegMod = parseModule(ctx, kMacroIR);
+  bishengir::DeviceMappingOptions macroRegOpts{
+      bishengir::MatmulMapping::MacroInstruction, /*registerBased=*/true};
+  ASSERT_TRUE(succeeded(runStandaloneMapping(*macroRegMod, macroRegOpts)));
+  EXPECT_TRUE(succeeded(verify(*macroRegMod)));
+  EXPECT_EQ(countOps<hivm::VTransposeOp>(*macroRegMod), 1u);
+  macroRegMod->walk(
+      [](hivm::MmadL1Op mmad) { EXPECT_FALSE(mmad->hasAttr("a_transpose")); });
+
+  // Unsigned cast on signless integer matmul must fail explicitly.
+  constexpr StringLiteral kUnsignedIntMatmul = R"mlir(
+module {
+  func.func @unsigned_int_matmul(%a: tensor<16x32xi8>, %b: tensor<32x64xi8>,
+                                 %c: tensor<16x64xi32>) -> tensor<16x64xi32> {
+    %r = linalg.matmul {cast = #linalg.type_fn<cast_unsigned>}
+        ins(%a, %b : tensor<16x32xi8>, tensor<32x64xi8>)
+        outs(%c : tensor<16x64xi32>) -> tensor<16x64xi32>
+    return %r : tensor<16x64xi32>
+  }
+}
+)mlir";
+
+  auto unsignedMatmulMod = parseModule(ctx, kUnsignedIntMatmul);
+  EXPECT_TRUE(failed(runStandaloneMapping(*unsignedMatmulMod, macroMemOpts)));
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, ForeignNumericAttrRejectedStandalone) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+
+  constexpr StringLiteral kForeignAttrIR = R"mlir(
+module {
+  func.func @foreign_attr(%a: tensor<8xf32>, %b: tensor<8xf32>, %out: tensor<8xf32>)
+      -> tensor<8xf32> {
+    %0 = linalg.elemwise_binary {fun = #linalg.binary_fn<add>, round_mode = "floor"}
+        ins(%a, %b : tensor<8xf32>, tensor<8xf32>) outs(%out : tensor<8xf32>) -> tensor<8xf32>
+    return %0 : tensor<8xf32>
+  }
+}
+)mlir";
+
+  auto module = parseModule(ctx, kForeignAttrIR);
+  EXPECT_TRUE(
+      failed(runStandaloneMapping(*module, bishengir::DeviceMappingOptions{})));
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, InterleavedAndConcurrentTargetSafety) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+
+  constexpr StringLiteral kReduceMaxUI = R"mlir(
+module {
+  func.func @reduce_maxui(%src: tensor<8x16xi32>, %init: tensor<8xi32>) -> tensor<8xi32> {
+    %neutral = arith.constant 0 : i32
+    %zeros = linalg.fill ins(%neutral : i32) outs(%init : tensor<8xi32>) -> tensor<8xi32>
+    %0 = linalg.reduce ins(%src : tensor<8x16xi32>) outs(%zeros : tensor<8xi32>) dimensions = [1]
+      (%in: i32, %acc: i32) {
+        %m = arith.maxui %in, %acc : i32
+        linalg.yield %m : i32
+      }
+    return %0 : tensor<8xi32>
+  }
+}
+)mlir";
+
+  // Populate regbase first, then membase on the same thread before applying
+  // either pattern set. Neither may contaminate the other.
+  RewritePatternSet regPatterns(&ctx);
+  ConversionTarget regTarget(ctx);
+  bishengir::populateLinalgToHIVM(
+      regPatterns, regTarget,
+      bishengir::DeviceMappingOptions{bishengir::MatmulMapping::CoreOp,
+                                      /*registerBased=*/true});
+
+  RewritePatternSet memPatterns(&ctx);
+  ConversionTarget memTarget(ctx);
+  bishengir::populateLinalgToHIVM(
+      memPatterns, memTarget,
+      bishengir::DeviceMappingOptions{bishengir::MatmulMapping::CoreOp,
+                                      /*registerBased=*/false});
+
+  auto regMod = parseModule(ctx, kReduceMaxUI);
+  auto memMod = parseModule(ctx, kReduceMaxUI);
+  EXPECT_TRUE(succeeded(
+      applyPartialConversion(*regMod, regTarget, std::move(regPatterns))));
+  EXPECT_TRUE(failed(
+      applyPartialConversion(*memMod, memTarget, std::move(memPatterns))));
+
+  // Multi-threaded concurrent conversions with alternating targets.
+  std::atomic<unsigned> failures{0};
+  std::vector<std::thread> workers;
+  for (int t = 0; t < 4; ++t) {
+    workers.emplace_back([t, &failures, kReduceMaxUI]() {
+      DialectRegistry localRegistry;
+      registerStandaloneDialects(localRegistry);
+      MLIRContext localCtx(localRegistry);
+      localCtx.loadAllAvailableDialects();
+      const bool isReg = (t % 2 == 0);
+      for (int iter = 0; iter < 8; ++iter) {
+        auto mod = parseSourceString<ModuleOp>(kReduceMaxUI, &localCtx);
+        if (!mod) {
+          ++failures;
+          return;
+        }
+        bishengir::DeviceMappingOptions opts;
+        opts.registerBased = isReg;
+        LogicalResult res = runStandaloneMapping(*mod, opts);
+        if (isReg ? failed(res) : succeeded(res))
+          ++failures;
+      }
+    });
+  }
+  for (auto &w : workers)
+    w.join();
+  EXPECT_EQ(failures.load(), 0u);
+}
+
+} // namespace

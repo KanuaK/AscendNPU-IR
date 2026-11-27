@@ -1,7 +1,6 @@
 add_bishengir_dialect_library(BiShengIRHIVMPipelines
   ConvertToHIVMPipeline.cpp
   HIVMBufferizationPipeline.cpp
-  HIVMPipelineBase.cpp
   HIVMPipelines.cpp
 
   ADDITIONAL_HEADER_DIRS
@@ -9,9 +8,13 @@ add_bishengir_dialect_library(BiShengIRHIVMPipelines
 
   LINK_LIBS PUBLIC
   BiShengIRBufferizationTransforms
-  BiShengIRHFusionToHIVM
-  BiShengIRHFusionTransforms
+  BiShengIRDeviceBufferization
+  BiShengIRToHIVM
+  BiShengIRCompatHFusion
+  BiShengIRDevicePipelineCommon
   BiShengIRHIVMTransforms
+  BiShengIRVectorFunction
+  BiShengIRDeviceSynchronization
   BiShengIRMathExtDialect
   BiShengIRMemRefTransforms
   BiShengIRProtonToHIVM
@@ -31,5 +34,6 @@ add_bishengir_dialect_library(BiShengIRHIVMPipelines
   MLIRTransforms
 )
 
+add_subdirectory(Common)
 add_subdirectory(regbase)
 add_subdirectory(v2)

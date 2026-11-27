@@ -737,12 +737,6 @@ bool isWorkSpaceFuncArgument(func::FuncOp funcOp, BlockArgument funcArg);
 
 llvm::SmallVector<int64_t> getAddresses(const llvm::SmallVector<Value> &addrs);
 
-// Return true if the slices are statically known to overlap, false if a static
-// dimension proves that they are disjoint, and failure if the result depends
-// on a dynamic offset, size, or stride.
-FailureOr<bool> areOverlappingStaticSlices(const HyperrectangularSlice &slice1,
-                                           const HyperrectangularSlice &slice2);
-
 } // namespace mlir::hivm::syncsolver
 
 #endif // BISHENG_DIALECT_HIVM_TRANSFORMS_GRAPHSYNCSOLVER_UTILITY_H

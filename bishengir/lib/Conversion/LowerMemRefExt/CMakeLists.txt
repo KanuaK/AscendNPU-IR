@@ -10,4 +10,10 @@ add_bishengir_conversion_library(BiShengIRMemRefExtLowering
   MLIRIR
   MLIRMemRefDialect
   BiShengIRMemRefExtDialect
+  BiShengIRKernelWorkspace
+  BiShengIRFunctionArguments
+  BiShengIRMemoryTransforms
+  MLIRAffineDialect
+  MLIRArithDialect
+  MLIRSCFDialect
 )

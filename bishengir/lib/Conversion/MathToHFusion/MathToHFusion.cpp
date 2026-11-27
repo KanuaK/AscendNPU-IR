@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Conversion/Compute/TensorCompute.h"
 #include <cmath>
 #include <string>
 
@@ -66,49 +67,6 @@ static Operation *getOutermostLoop(Operation *op) {
   }
   return anchor;
 }
-
-template <typename UnaryOp, linalg::UnaryFn linalgFn>
-struct ElementwiseOpToLinalgUnary : public OpRewritePattern<UnaryOp> {
-  using OpRewritePattern<UnaryOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(UnaryOp op,
-                                PatternRewriter &rewriter) const final {
-    if (!operateOnTensors(op))
-      return failure();
-    Value inner = op.getOperand();
-    SmallVector<Value> dsts;
-    if (failed(
-            tensor::getOrCreateDestinations(rewriter, op.getLoc(), op, dsts)))
-      return failure();
-    auto unaryAttr = rewriter.getAttr<linalg::UnaryFnAttr>(linalgFn);
-    auto fnAttr = rewriter.getNamedAttr("fun", unaryAttr);
-    rewriter.replaceOpWithNewOp<linalg::ElemwiseUnaryOp>(
-        op, ValueRange{inner}, ValueRange{dsts}, ArrayRef{fnAttr});
-    return success();
-  }
-};
-
-template <typename BinaryOp, linalg::BinaryFn linalgFn>
-struct ElementwiseOpToLinalgBinary : public OpRewritePattern<BinaryOp> {
-  using OpRewritePattern<BinaryOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(BinaryOp op,
-                                PatternRewriter &rewriter) const final {
-    if (!operateOnTensors(op))
-      return failure();
-    Value lhs = op.getLhs();
-    Value rhs = op.getRhs();
-    SmallVector<Value> dsts;
-    if (failed(
-            tensor::getOrCreateDestinations(rewriter, op.getLoc(), op, dsts)))
-      return failure();
-    auto binaryAttr = rewriter.getAttr<linalg::BinaryFnAttr>(linalgFn);
-    auto fnAttr = rewriter.getNamedAttr("fun", binaryAttr);
-    rewriter.replaceOpWithNewOp<linalg::ElemwiseBinaryOp>(
-        op, ValueRange{lhs, rhs}, ValueRange{dsts}, ArrayRef{fnAttr});
-    return success();
-  }
-};
 
 template <typename UnaryOp, hfusion::UnaryFn hfusionFn>
 struct ElementwiseOpToHFusionUnary : public OpRewritePattern<UnaryOp> {
@@ -547,12 +505,8 @@ private:
 
 static void
 populateMathToHFusionConversionPatterns_membase(RewritePatternSet &patterns) {
+  bishengir::compute::populateMath(patterns);
   patterns.add<
-      ElementwiseOpToLinalgUnary<math::ExpOp, linalg::UnaryFn::exp>,
-      ElementwiseOpToLinalgUnary<math::LogOp, linalg::UnaryFn::log>,
-      ElementwiseOpToLinalgUnary<math::AbsFOp, linalg::UnaryFn::abs>,
-      ElementwiseOpToLinalgUnary<math::CeilOp, linalg::UnaryFn::ceil>,
-      ElementwiseOpToLinalgUnary<math::FloorOp, linalg::UnaryFn::floor>,
       ElementwiseOpToHFusionBinary<mathExt::LdexpOp, hfusion::BinaryFn::ldexp>,
       ElementwiseOpToHFusionBinary<math::PowFOp, hfusion::BinaryFn::powf>,
       ElementwiseOpToHFusionBinary<math::Atan2Op, hfusion::BinaryFn::atan2>,
@@ -593,12 +547,8 @@ populateMathToHFusionConversionPatterns_regbase(RewritePatternSet &patterns,
                                                 bool enableFma) {
   // regbase subset: drops Atan2/Atanh/Asin/Acos/Sinh/Acosh/Lgamma
   // (regbase HFusionEnums.td lacks those enum cases).
+  bishengir::compute::populateMath(patterns);
   patterns.add<
-      ElementwiseOpToLinalgUnary<math::ExpOp, linalg::UnaryFn::exp>,
-      ElementwiseOpToLinalgUnary<math::LogOp, linalg::UnaryFn::log>,
-      ElementwiseOpToLinalgUnary<math::AbsFOp, linalg::UnaryFn::abs>,
-      ElementwiseOpToLinalgUnary<math::CeilOp, linalg::UnaryFn::ceil>,
-      ElementwiseOpToLinalgUnary<math::FloorOp, linalg::UnaryFn::floor>,
       ElementwiseOpToHFusionBinary<mathExt::LdexpOp, hfusion::BinaryFn::ldexp>,
       ElementwiseOpToHFusionBinary<math::PowFOp, hfusion::BinaryFn::powf>,
       ElementwiseOpToHFusionBinary<math::CopySignOp,

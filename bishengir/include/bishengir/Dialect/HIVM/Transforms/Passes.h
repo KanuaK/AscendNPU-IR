@@ -408,6 +408,10 @@ std::unique_ptr<Pass> createHIVMBubbleUpExtractSlicePass(
 std::unique_ptr<Pass> createHIVMVectorizePass();
 std::unique_ptr<Pass> createHIVMVectorizePhasePass(llvm::StringRef phase);
 
+/// Create a pass to scalarize non-vectorizable linalg.reduce operations.
+std::unique_ptr<Pass>
+createHIVMGenericUnrollerPass(const HIVMGenericUnrollerOptions &options = {});
+
 // Create a pass to insert init and finish for debug.
 std::unique_ptr<Pass> createInsertInitAndFinishForDebugPass();
 

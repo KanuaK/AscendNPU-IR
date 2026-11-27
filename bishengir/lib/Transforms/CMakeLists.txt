@@ -29,3 +29,11 @@ add_bishengir_library(BiShengIRTransform
   MLIRTensorDialect
   MLIRAVEDialect
 )
+
+add_subdirectory(Vector)
+add_subdirectory(Bufferization)
+add_subdirectory(Device)
+add_subdirectory(Sync)
+add_subdirectory(Tensor)
+add_subdirectory(Schedule)
+add_subdirectory(Memory)

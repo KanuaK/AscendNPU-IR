@@ -1,3 +1,5 @@
+add_subdirectory(Access)
+
 add_bishengir_conversion_library(TritonAscendAnalysis
   AscendUtility.cpp
   AscendAllocation.cpp

@@ -12,6 +12,8 @@ add_bishengir_conversion_library(MLIRArithToHIVMAVE
 
   LINK_LIBS PUBLIC
   MLIRArithDialect
+  MLIRLLVMDialect
+  MLIRHIVMRegbaseIntrinsUtils
   BiShengIRHIVMDialect
   MLIRAVEUtils
   BiShengIRDialectUtils

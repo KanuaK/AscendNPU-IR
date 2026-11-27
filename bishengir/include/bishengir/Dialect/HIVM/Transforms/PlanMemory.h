@@ -887,9 +887,6 @@ private:
   /// Start plan for same work space arg offset.
   PlanStatus PlanMemOffsetOfWholeWorkSpace();
 
-  /// Enable global workspace no reuse.
-  void GlobalWorkspaceNoReuse(StorageEntry *rootStorageEntry);
-
   /// Verify that constBits is legal.
   void ValidateParameters(std::unique_ptr<StorageEntry> &e) const;
 
@@ -1059,12 +1056,6 @@ private:
   void UpdateOutline(MemBoundList &outline, PlanRecHis &his, StorageEntry *e,
                      const OutlineSectionInfo &outlineInfo,
                      int localLevel) const;
-
-  /// plan strategy is achieved through split method.
-  void AddMemBoundInSectionalWay(
-      StorageEntry *e, MemBoundListConstIter start, MemBoundListConstIter end,
-      uint64_t candidate, uint64_t entryEnd,
-      SmallVector<std::shared_ptr<MemoryBound>> &splitBound) const;
 
   /// Append buffer lives of bounds in [start, end) onto newLife, then merge.
   inline void MergeBufferLife(MemBoundList::const_iterator start,

@@ -20,7 +20,6 @@
 
 #include <utility>
 
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"

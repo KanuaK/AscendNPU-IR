@@ -13,13 +13,16 @@
 
 #include "bishengir/Dialect/HIVM/Pipelines/v2/Passes.h"
 #include "bishengir/Dialect/HIVM/Pipelines/v2/TargetUtils.h"
+#include "bishengir/Transforms/Bufferization/Bufferization.h"
+#include "bishengir/Transforms/Device/DataMovement.h"
+#include "bishengir/Transforms/Sync/Synchronization.h"
+#include "bishengir/Transforms/Vector/VectorFunction.h"
 
 #include "bishengir/Conversion/LowerMemRefExt/LowerMemRefExt.h"
 #include "bishengir/Conversion/TensorViewToHIVM/TensorViewToHIVM.h"
 #include "bishengir/Dialect/HACC/Transforms/Passes.h"
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h"
-#include "bishengir/Dialect/HIVM/Pipelines/HIVMBufferizationPipeline.h"
-#include "bishengir/Dialect/HIVM/Pipelines/regbase/Passes.h"
+#include "bishengir/Dialect/HIVM/Pipelines/Common/KernelKindPasses.h"
+#include "bishengir/Dialect/HIVM/Pipelines/HIVMPipelineBase.h"
 #include "bishengir/Dialect/HIVM/Transforms/HIVMVectorizeBuffers.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/MemRef/Transforms/Passes.h"
@@ -62,29 +65,8 @@ static void buildPreVectorizationPhase(OpPassManager &pm,
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createNormalizeMatmulPass());
 
-  // Reuse the existing CV movement pass; TCB insertion owns UB -> L1.
-  addFuncPass(pm, createInsertCVTightCoupledBufferPass());
-  InsertLoadStoreForMixCVOptions cvOptions;
-  cvOptions.enableLegacy = false;
-  cvOptions.target = options.target;
-  addFuncPass(pm, createInsertLoadStoreForMixCVPass(cvOptions));
-
-  addFuncPass(pm, createMarkTightlyCoupledBufferPass());
-  addFuncPass(pm, createHoistTightlyCoupledAllocPass());
-
-  // TCB ids must exist on the MIX before the split.
-  pm.addPass(createCacheModuleTargetPass());
-  pm.addPass(createInsertFixpipePass());
-  pm.addPass(createInlineFixpipePass());
-
-  addFuncPass(pm, createInsertConvertLayoutPass());
-  PropagateConvertLayoutOptions propagateOptions;
-  propagateOptions.allowAgnosticOps = false;
-  addFuncPass(pm, createPropagateConvertLayoutPass(propagateOptions));
-  pm.addPass(createCanonicalizerPass());
-  pm.addPass(createCSEPass());
-  addFuncPass(pm, createCombineOptimizedConvertLayoutPass());
-  addFuncPass(pm, createConvertLayoutToTransposePass());
+  bishengir::device::addRegBaseDataMovement(pm, options.target);
+  bishengir::device::addRegBaseLayoutConversions(pm);
 
   CVPipeliningOptions pipelineOptions;
   pipelineOptions.pipelineMode = CVPipelineMode::Skew;
@@ -117,10 +99,11 @@ void buildV2TensorPhase(OpPassManager &pm, const V2PipelineOptions &options) {
 /// The tensor -> memref anchor.
 void buildV2BufferizationPhase(OpPassManager &pm,
                                const V2PipelineOptions &options) {
-  pm.addPass(hfusion::createSimplifyVFArgsPass());
+  pm.addPass(bishengir::vector::createSimplifyVectorFunctionArgumentsPass(
+      bishengir::vector::SymbolScope::ClosedDeviceModule));
 
   // The v2 pipeline only supports reg-based targets.
-  bufferizationPipelineBase(pm, /*isRegBased=*/true);
+  bishengir::bufferization::addDeviceBufferization(pm, /*registerBased=*/true);
   pm.addPass(createTensorViewToHIVMConversionPass());
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createConvertToHIVMOpPass());
@@ -139,42 +122,27 @@ static void buildAlignStorage(OpPassManager &pm) {
 
 static void hivmIntraCoreSyncPipeline(OpPassManager &pm,
                                       const V2PipelineOptions &options) {
+  using namespace bishengir::sync;
+  IntraCoreOptions sync;
   if (options.disableHIVMAutoInjectSync)
-    return;
-
-  if (options.enableHIVMInjectBarrierAllSync) {
-    InjectSyncOptions syncOptions;
-    syncOptions.enableUnitFlag = options.enableHIVMUnitFlagSync;
-    syncOptions.syncMode = SyncMode::BARRIERALL;
-    addFuncPass(pm, createInjectSyncPass(syncOptions));
-    return;
-  }
-
-  GraphSyncSolverOptions gssOptions;
-  gssOptions.enableUnitFlag = options.enableHIVMUnitFlagSync;
-  gssOptions.solverVersion = options.hivmSyncSolverVersion;
-  addFuncPass(pm, createGraphSyncSolverPass(gssOptions));
+    sync.mode = IntraCoreMode::Explicit;
+  else if (options.enableHIVMInjectBarrierAllSync)
+    sync.mode = IntraCoreMode::BarrierAll;
+  sync.useUnitFlags = options.enableHIVMUnitFlagSync;
+  sync.solverVersion = options.hivmSyncSolverVersion;
+  addIntraCoreSynchronization(pm, sync);
 }
 
 static void hivmCrossCoreAutoSyncPipeline(OpPassManager &pm,
                                           const V2PipelineOptions &options) {
-  if (options.disableAutoInjectBlockSync)
-    return;
-
-  MarkRealCoreTypeOptions markOptions;
-  markOptions.enablePreload = options.enablePreload;
-  markOptions.workspaceMultiBufferNum = options.enableMultiBuffer ? 1 : 0;
-  pm.addPass(createMarkRealCoreTypePass(markOptions));
-
-  CrossCoreGSSOptions crossCoreOptions;
-  crossCoreOptions.forceIsRegBased = true;
-  crossCoreOptions.blockAllSync = options.enableHIVMInjectBlockAllSync;
-  crossCoreOptions.solverVersion = options.hivmSyncSolverVersion;
-  addFuncPass(pm, createCrossCoreGSSPass(crossCoreOptions));
-
-  MarkRealCoreTypeOptions cleanupOptions = markOptions;
-  cleanupOptions.removeCoreTypeAttrs = true;
-  pm.addPass(createMarkRealCoreTypePass(cleanupOptions));
+  bishengir::sync::CrossCoreOptions sync;
+  sync.disableAutoInjectBlockSync = options.disableAutoInjectBlockSync;
+  sync.preload = options.enablePreload;
+  sync.workspaceMultiBufferCount = options.enableMultiBuffer ? 1 : 0;
+  sync.blockAll = options.enableHIVMInjectBlockAllSync;
+  sync.forceRegisterBased = true;
+  sync.solverVersion = options.hivmSyncSolverVersion;
+  bishengir::sync::addCrossCoreSynchronization(pm, sync);
 }
 
 /// Post-bufferization: both memory plans and the solve see the unsplit MIX.

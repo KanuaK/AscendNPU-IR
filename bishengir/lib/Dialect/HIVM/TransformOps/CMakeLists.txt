@@ -25,6 +25,7 @@ add_bishengir_dialect_library(BiShengIRHIVMVectorizeTransformOps
   Agglomerate.cpp
   AnnotateVF.cpp
   BackendCompatibility.cpp
+  GenericUnroller.cpp
   Groups.cpp
   VectorizeAttrs.cpp
   VectorizeTransformOps.cpp
@@ -48,11 +49,10 @@ add_bishengir_dialect_library(BiShengIRHIVMVectorizeTransformOps
 
   LINK_LIBS PUBLIC
   BiShengIRAnalysis
-  BiShengIRHFusionDialect
   BiShengIRHIVMDialect
   MLIRAVEDialect
   BiShengIRMathExtDialect
-  BiShengIRVFFusion
+  BiShengIRVFOutlining
   MLIRArithDialect
   MLIRBytecodeWriter
   MLIRFuncDialect

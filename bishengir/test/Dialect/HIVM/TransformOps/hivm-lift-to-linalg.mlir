@@ -342,10 +342,11 @@ module attributes {transform.with_named_sequence} {
 
 
 // CHECK-LABEL: func.func @casts(
-// CHECK: arith.truncf %{{.*}} {enable_saturate = true, round_mode = #hfusion.round_mode<rint>} : f32 to f16
-// CHECK: arith.extui %{{.*}} {round_mode = #hfusion.round_mode<rint>, unsigned_mode = #hfusion.unsigned_mode<ui2ui>} : i8 to i16
+// CHECK: hivm.hir.device_cast %{{.*}} {{.*}}enable_saturate = true{{.*}}round_mode = #hivm.round_mode<rint>{{.*}} : f32 to f16
+// CHECK: arith.extui %{{.*}} : i8 to i16
 // CHECK-NOT: hivm.hir.vcast
 // CHECK-NOT: hfusion.cast
+// CHECK-NOT: #hfusion.
 module attributes {
   hacc.target = #hacc.target<"Ascend960DT_968B7">,
   transform.target_tag = "payload"

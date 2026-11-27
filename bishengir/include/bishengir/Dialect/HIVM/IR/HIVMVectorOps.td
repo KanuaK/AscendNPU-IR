@@ -1400,6 +1400,8 @@ def VReduceOp : HIVM_VectorOp<"vreduce",
   let hasVerifier = 1;
   let extraClassDeclaration = vectorOpBaseDecls # [{
     // Get reduction init value.
+    /// Initial accumulator used by the hardware value reduction.
+    static TypedAttr getIdentity(Type element, ReduceOperation kind, bool unsignedSource);
     Attribute getInit();
 
     static StringRef getOpName() { return "reduce"; }

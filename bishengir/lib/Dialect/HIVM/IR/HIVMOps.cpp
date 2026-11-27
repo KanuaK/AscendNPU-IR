@@ -1231,3 +1231,24 @@ LogicalResult TcbPoolReleaseOp::verify() {
     return failure();
   return verifyTcbCore(*this, TCoreType::CUBE);
 }
+
+LogicalResult mlir::hivm::DeviceCastOp::verify() {
+  auto src = getElementTypeOrSelf(getIn().getType());
+  auto dst = getElementTypeOrSelf(getOut().getType());
+  if (isa<VectorType>(getIn().getType()) !=
+          isa<VectorType>(getOut().getType()) ||
+      isa<RankedTensorType>(getIn().getType()) !=
+          isa<RankedTensorType>(getOut().getType()))
+    return emitOpError(
+        "requires matching scalar, vector, or ranked tensor forms");
+  if (getCast() == TypeFn::bitcast ||
+      (!isa<FloatType>(src) && !isa<FloatType>(dst)))
+    return emitOpError("requires a numeric conversion with a floating-point "
+                       "operand or result");
+  if (src == dst ||
+      (isa<FloatType>(src) && isa<FloatType>(dst) &&
+       src.getIntOrFloatBitWidth() <= dst.getIntOrFloatBitWidth()))
+    return emitOpError("requires floating-point narrowing or a conversion "
+                       "between float and integer");
+  return success();
+}

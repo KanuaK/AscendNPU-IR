@@ -27,11 +27,33 @@
 #define DEBUG_TYPE "bishengir-compile"
 #define LDBG(X) LLVM_DEBUG(llvm::dbgs() << X << "\n")
 
+#include <cstdlib>
+
 using namespace bishengir;
 using namespace llvm;
 using namespace mlir;
 
 namespace bishengir {
+
+LogicalResult runDeviceLink(codegen::DeviceLinkMode mode, StringRef linkerDir,
+                            ArrayRef<StringRef> inputs, StringRef output,
+                            bool enableSanitizer) {
+  std::optional<StringRef> sdkRoot;
+  if (enableSanitizer) {
+    const char *path = std::getenv("ASCEND_HOME_PATH");
+    if (!path || !*path) {
+      llvm::errs()
+          << "ASCEND_HOME_PATH is required for sanitizer device linking\n";
+      return failure();
+    }
+    sdkRoot = path;
+  }
+  return codegen::linkDeviceObjects(mode, inputs, output, sdkRoot,
+                                    [&](SmallVectorImpl<StringRef> &arguments) {
+                                      return bishengir::execute(
+                                          "ld.lld", linkerDir, arguments);
+                                    });
+}
 std::string trimString(std::string src) {
   std::regex re("(^\\s*)|(\\s*$)");
   return std::regex_replace(src, re, "");

@@ -6,9 +6,12 @@ add_bishengir_dialect_library(BiShengIRHIVMV2Pipelines
 
   LINK_LIBS PUBLIC
   BiShengIRBufferizationTransforms
-  BiShengIRHFusionTransforms
-  BiShengIRHIVMPipelines
+  BiShengIRDeviceBufferization
+  BiShengIRDeviceMovement
+  BiShengIRDevicePipelineCommon
   BiShengIRHIVMTransforms
+  BiShengIRVectorFunction
+  BiShengIRDeviceSynchronization
   BiShengIRMemRefExtLowering
   BiShengIRMemRefTransforms
   BiShengIRSCFTransforms

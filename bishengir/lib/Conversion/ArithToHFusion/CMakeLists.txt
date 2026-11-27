@@ -14,6 +14,7 @@ add_bishengir_conversion_library(BiShengIRArithToHFusion
   BiShengIRDialectUtils
   BiShengIRMathExtDialect
   BiShengIRTensorDialect
+  BiShengIRTensorCompute
   MLIRArithDialect
   MLIRMathDialect
   MLIRFuncDialect

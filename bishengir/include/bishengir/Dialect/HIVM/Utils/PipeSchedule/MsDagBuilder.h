@@ -42,10 +42,10 @@
 #define BISHENGIR_DIALECT_HIVM_TRANSFORMS_MSDAGBUILDER_H
 
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/HIVM/Utils/PipeSchedule/Alg/Sms/DDG.h"
-#include "bishengir/Dialect/HIVM/Utils/PipeSchedule/Alg/Sms/OpNode.h"
 #include "bishengir/Dialect/HIVM/Utils/PipeSchedule/CostModel/CostModel.h"
 #include "bishengir/Dialect/HIVM/Utils/WorklistBuilder.h"
+#include "bishengir/Transforms/Schedule/DDG.h"
+#include "bishengir/Transforms/Schedule/OpNode.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"

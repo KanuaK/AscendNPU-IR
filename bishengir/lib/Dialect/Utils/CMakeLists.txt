@@ -20,7 +20,6 @@ add_bishengir_library(BiShengIRDialectUtils
   MLIRBufferizationDialect
   MLIRDestinationStyleOpInterface
   MLIRFuncDialect
-  BiShengIRHFusionDialect
   MLIRIR
   MLIRLinalgDialect
   MLIRLLVMDialect

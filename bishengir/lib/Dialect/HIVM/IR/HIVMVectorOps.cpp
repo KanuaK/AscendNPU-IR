@@ -610,277 +610,42 @@ LogicalResult VReduceOp::verify() {
   return verifyVReduceArith(*this);
 }
 
-Attribute VReduceOp::getInit() {
-  ShapedType srcVecType = cast<ShapedType>(getSrc().getType());
-  mlir::Type eleType = srcVecType.getElementType();
-  mlir::hivm::ReduceOperation arith = getArithAttr().getReduceOp();
-
-  mlir::Type f16Ty = Float16Type::get(getContext());
-  mlir::Type f32Ty = Float32Type::get(getContext());
-  mlir::Type i8TySL = IntegerType::get(
-      getContext(), 8, IntegerType::SignednessSemantics::Signless); // signless
-  mlir::Type i8TyS = IntegerType::get(
-      getContext(), 8, IntegerType::SignednessSemantics::Signed); // signed
-  mlir::Type i8TyU = IntegerType::get(
-      getContext(), 8, IntegerType::SignednessSemantics::Unsigned); // unsigned
-  mlir::Type i16TySL = IntegerType::get(
-      getContext(), 16, IntegerType::SignednessSemantics::Signless); // signless
-  mlir::Type i16TyS = IntegerType::get(
-      getContext(), 16, IntegerType::SignednessSemantics::Signed); // signed
-  mlir::Type i16TyU = IntegerType::get(
-      getContext(), 16, IntegerType::SignednessSemantics::Unsigned); // unsigned
-  mlir::Type i32TySL = IntegerType::get(
-      getContext(), 32, IntegerType::SignednessSemantics::Signless); // signless
-  mlir::Type i32TyS = IntegerType::get(
-      getContext(), 32, IntegerType::SignednessSemantics::Signed); // signed
-  mlir::Type i32TyU = IntegerType::get(
-      getContext(), 32, IntegerType::SignednessSemantics::Unsigned); // unsigned
-  mlir::Type i64TySL = IntegerType::get(
-      getContext(), 64, IntegerType::SignednessSemantics::Signless); // signless
-  mlir::Type i64TyS = IntegerType::get(
-      getContext(), 64, IntegerType::SignednessSemantics::Signed); // signed
-  mlir::Type i64TyU = IntegerType::get(
-      getContext(), 64, IntegerType::SignednessSemantics::Unsigned); // unsigned
-
-  llvm::APFloat halfZero = llvm::APFloat::getZero(llvm::APFloat::IEEEhalf());
-  llvm::APFloat halfOne(llvm::APFloat::IEEEhalf(), 1);
-  llvm::APFloat halfMax = llvm::APFloat::getInf(llvm::APFloat::IEEEhalf());
-  llvm::APFloat halfMin =
-      llvm::APFloat::getInf(llvm::APFloat::IEEEhalf(), true);
-
-  llvm::APFloat floatZero = llvm::APFloat::getZero(llvm::APFloat::IEEEsingle());
-  llvm::APFloat floatOne(llvm::APFloat::IEEEsingle(), 1);
-  llvm::APFloat floatMax = llvm::APFloat::getInf(llvm::APFloat::IEEEsingle());
-  llvm::APFloat floatMin =
-      llvm::APFloat::getInf(llvm::APFloat::IEEEsingle(), true);
-
-  auto toPtr = [](mlir::Type ty) { return ty.getAsOpaquePointer(); };
-
-  // a mapping from {arithmatic operator, element type} pair to the initial
-  // value
-  const std::map<std::pair<mlir::hivm::ReduceOperation, const void *>,
-                 std::variant<int8_t, int16_t, int32_t, int64_t, llvm::APFloat>>
-      initMap = {
-          {{hivm::ReduceOperation::sum, toPtr(f16Ty)}, halfZero},
-          {{hivm::ReduceOperation::sum, toPtr(f32Ty)}, floatZero},
-          {{hivm::ReduceOperation::sum, toPtr(i16TySL)}, (int16_t)0},
-          {{hivm::ReduceOperation::sum, toPtr(i16TyS)}, (int16_t)0},
-          {{hivm::ReduceOperation::sum, toPtr(i16TyU)}, (int16_t)0},
-          {{hivm::ReduceOperation::sum, toPtr(i32TySL)}, 0},
-          {{hivm::ReduceOperation::sum, toPtr(i32TyS)}, 0},
-          {{hivm::ReduceOperation::sum, toPtr(i32TyU)}, 0},
-          {{hivm::ReduceOperation::sum, toPtr(i64TySL)}, (int64_t)0},
-          {{hivm::ReduceOperation::sum, toPtr(i64TyS)}, (int64_t)0},
-          {{hivm::ReduceOperation::sum, toPtr(i64TyU)}, (int64_t)0},
-
-          {{hivm::ReduceOperation::min, toPtr(f16Ty)}, halfMax},
-          {{hivm::ReduceOperation::min, toPtr(f32Ty)}, floatMax},
-          {{hivm::ReduceOperation::min, toPtr(i16TySL)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i16TyS)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i16TyU)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i32TySL)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i32TyS)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i32TyU)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i64TySL)},
-           std::numeric_limits<int64_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i64TyS)},
-           std::numeric_limits<int64_t>::max()},
-          {{hivm::ReduceOperation::min, toPtr(i64TyU)},
-           std::numeric_limits<int64_t>::max()},
-
-          {{hivm::ReduceOperation::max, toPtr(f16Ty)}, halfMin},
-          {{hivm::ReduceOperation::max, toPtr(f32Ty)}, floatMin},
-          {{hivm::ReduceOperation::max, toPtr(i16TySL)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i16TyS)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i16TyU)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i32TySL)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i32TyS)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i32TyU)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i64TySL)},
-           std::numeric_limits<int64_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i64TyS)},
-           std::numeric_limits<int64_t>::min()},
-          {{hivm::ReduceOperation::max, toPtr(i64TyU)},
-           std::numeric_limits<int64_t>::min()},
-
-          {{hivm::ReduceOperation::prod, toPtr(f16Ty)}, halfOne},
-          {{hivm::ReduceOperation::prod, toPtr(f32Ty)}, floatOne},
-          {{hivm::ReduceOperation::prod, toPtr(i16TySL)}, (int16_t)1},
-          {{hivm::ReduceOperation::prod, toPtr(i16TyS)}, (int16_t)1},
-          {{hivm::ReduceOperation::prod, toPtr(i16TyU)}, (int16_t)1},
-          {{hivm::ReduceOperation::prod, toPtr(i32TySL)}, 1},
-          {{hivm::ReduceOperation::prod, toPtr(i32TyS)}, 1},
-          {{hivm::ReduceOperation::prod, toPtr(i32TyU)}, 1},
-          {{hivm::ReduceOperation::prod, toPtr(i64TySL)}, (int64_t)1},
-          {{hivm::ReduceOperation::prod, toPtr(i64TyS)}, (int64_t)1},
-          {{hivm::ReduceOperation::prod, toPtr(i64TyU)}, (int64_t)1},
-
-          {{hivm::ReduceOperation::xori, toPtr(i8TySL)}, (int8_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i8TyS)}, (int8_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i8TyU)}, (int8_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i16TySL)}, (int16_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i16TyS)}, (int16_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i16TyU)}, (int16_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i32TySL)}, 0},
-          {{hivm::ReduceOperation::xori, toPtr(i32TyS)}, 0},
-          {{hivm::ReduceOperation::xori, toPtr(i32TyU)}, 0},
-          {{hivm::ReduceOperation::xori, toPtr(i64TySL)}, (int64_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i64TyS)}, (int64_t)0},
-          {{hivm::ReduceOperation::xori, toPtr(i64TyU)}, (int64_t)0},
-
-          {{hivm::ReduceOperation::ori, toPtr(i8TySL)}, (int8_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i8TyS)}, (int8_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i8TyU)}, (int8_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i16TySL)}, (int16_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i16TyS)}, (int16_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i16TyU)}, (int16_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i32TySL)}, 0},
-          {{hivm::ReduceOperation::ori, toPtr(i32TyS)}, 0},
-          {{hivm::ReduceOperation::ori, toPtr(i32TyU)}, 0},
-          {{hivm::ReduceOperation::ori, toPtr(i64TySL)}, (int64_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i64TyS)}, (int64_t)0},
-          {{hivm::ReduceOperation::ori, toPtr(i64TyU)}, (int64_t)0},
-
-          {{hivm::ReduceOperation::andi, toPtr(i8TySL)}, (int8_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i8TyS)}, (int8_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i8TyU)}, (int8_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i16TySL)}, (int16_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i16TyS)}, (int16_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i16TyU)}, (int16_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i32TySL)}, -1},
-          {{hivm::ReduceOperation::andi, toPtr(i32TyS)}, -1},
-          {{hivm::ReduceOperation::andi, toPtr(i32TyU)}, -1},
-          {{hivm::ReduceOperation::andi, toPtr(i64TySL)}, (int64_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i64TyS)}, (int64_t)-1},
-          {{hivm::ReduceOperation::andi, toPtr(i64TyU)}, (int64_t)-1},
-
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(f16Ty)}, halfMax},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(f32Ty)},
-           floatMax},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i16TySL)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i16TyS)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i16TyU)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i32TySL)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i32TyS)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i32TyU)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i64TySL)},
-           std::numeric_limits<int64_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i64TyS)},
-           std::numeric_limits<int64_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_left, toPtr(i64TyU)},
-           std::numeric_limits<int64_t>::max()},
-
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(f16Ty)},
-           halfMax},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(f32Ty)},
-           floatMax},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i16TySL)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i16TyS)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i16TyU)},
-           std::numeric_limits<int16_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i32TySL)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i32TyS)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i32TyU)},
-           std::numeric_limits<int32_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i64TySL)},
-           std::numeric_limits<int64_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i64TyS)},
-           std::numeric_limits<int64_t>::max()},
-          {{hivm::ReduceOperation::min_with_index_right, toPtr(i64TyU)},
-           std::numeric_limits<int64_t>::max()},
-
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(f16Ty)}, halfMin},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(f32Ty)},
-           floatMin},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i16TySL)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i16TyS)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i16TyU)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i32TySL)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i32TyS)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i32TyU)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i64TySL)},
-           std::numeric_limits<int64_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i64TyS)},
-           std::numeric_limits<int64_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_left, toPtr(i64TyU)},
-           std::numeric_limits<int64_t>::min()},
-
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(f16Ty)},
-           halfMin},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(f32Ty)},
-           floatMin},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i16TySL)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i16TyS)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i16TyU)},
-           std::numeric_limits<int16_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i32TySL)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i32TyS)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i32TyU)},
-           std::numeric_limits<int32_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i64TySL)},
-           std::numeric_limits<int64_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i64TyS)},
-           std::numeric_limits<int64_t>::min()},
-          {{hivm::ReduceOperation::max_with_index_right, toPtr(i64TyU)},
-           std::numeric_limits<int64_t>::min()},
-      };
-
-  Attribute ret;
-
-  auto key = std::make_pair(arith, toPtr(eleType));
-  if (initMap.find(key) != initMap.end()) {
-    if (eleType.isInteger(8)) {
-      ret = IntegerAttr::get(IntegerType::get(getContext(), 8),
-                             std::get<int8_t>(initMap.at(key)));
-    } else if (eleType.isInteger(16)) {
-      ret = IntegerAttr::get(IntegerType::get(getContext(), 16),
-                             std::get<int16_t>(initMap.at(key)));
-    } else if (eleType.isInteger(32)) {
-      ret = IntegerAttr::get(IntegerType::get(getContext(), 32),
-                             std::get<int32_t>(initMap.at(key)));
-    } else if (eleType.isInteger(64)) {
-      ret = IntegerAttr::get(IntegerType::get(getContext(), 64),
-                             std::get<int64_t>(initMap.at(key)));
-    } else if (isa<Float16Type>(eleType)) {
-      ret = FloatAttr::get(f16Ty, std::get<llvm::APFloat>(initMap.at(key)));
-    } else if (isa<Float32Type>(eleType)) {
-      ret = FloatAttr::get(f32Ty, std::get<llvm::APFloat>(initMap.at(key)));
-    }
+TypedAttr VReduceOp::getIdentity(Type type, ReduceOperation kind,
+                                 bool unsignedSource) {
+  const bool minimum = kind == ReduceOperation::min ||
+                       kind == ReduceOperation::min_with_index_left ||
+                       kind == ReduceOperation::min_with_index_right;
+  const bool maximum = kind == ReduceOperation::max ||
+                       kind == ReduceOperation::max_with_index_left ||
+                       kind == ReduceOperation::max_with_index_right;
+  Builder b(type.getContext());
+  if (auto fp = dyn_cast<FloatType>(type)) {
+    if (minimum || maximum)
+      return b.getFloatAttr(fp,
+                            APFloat::getInf(fp.getFloatSemantics(), maximum));
+    if (kind == ReduceOperation::sum || kind == ReduceOperation::prod)
+      return b.getFloatAttr(fp, kind == ReduceOperation::prod ? 1.0 : 0.0);
+    return {};
   }
+  auto integer = dyn_cast<IntegerType>(type);
+  if (!integer)
+    return {};
+  unsigned width = integer.getWidth();
+  bool useUnsigned = unsignedSource || integer.isUnsigned();
+  APInt bits(width, kind == ReduceOperation::prod ? 1 : 0);
+  if (minimum)
+    bits = useUnsigned ? APInt::getAllOnes(width)
+                       : APInt::getSignedMaxValue(width);
+  else if (maximum && !useUnsigned)
+    bits = APInt::getSignedMinValue(width);
+  else if (kind == ReduceOperation::andi || kind == ReduceOperation::all)
+    bits = APInt::getAllOnes(width);
+  return b.getIntegerAttr(type, bits);
+}
 
-  return ret;
+Attribute VReduceOp::getInit() {
+  return getIdentity(getElementTypeOrSelf(getSrc()), getArith().getReduceOp(),
+                     getUnsignedSrc());
 }
 
 bool VReduceOp::useVectorCrossIntr(bool lastAxis, int rank) {

@@ -34,7 +34,7 @@
 // FULL: hivm-vectorize{phase=tensor}
 // FULL-NEXT: canonicalize
 // FULL-NOT: hfusion-merge-vf
-// FULL: hfusion-simplify-vf-arg
+// FULL: hivm-simplify-vf-args
 // FULL: insert-loop-init-copies
 // FULL: tensor-copy-insertion
 // FULL: bufferize-module-op
@@ -88,7 +88,7 @@
 // DRIVER-ALL: IR Dump Before InjectSync (hivm-inject-sync)
 
 // NO-MERGE: hivm-vectorize
-// NO-MERGE: hfusion-simplify-vf-arg
+// NO-MERGE: hivm-simplify-vf-args
 
 // ORDER: IR Dump Before SelectHIVMVectorize (hfusion-select-hivm-vectorize)
 // ORDER: IR Dump Before AutoVectorizeV2 (hfusion-auto-vectorize-v2)

@@ -11,7 +11,6 @@
 #include "bishengir/Conversion/TensorViewToHIVM/TensorViewToHIVM.h"
 #include "bishengir/Dialect/Arith/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Pipelines/HIVMBufferizationPipeline.h"
 #include "bishengir/Dialect/HIVM/Pipelines/regbase/Passes.h"
@@ -23,6 +22,8 @@
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
 #include "bishengir/Dialect/Vector/Transforms/Passes.h"
 #include "bishengir/Transforms/Passes.h"
+#include "bishengir/Transforms/Sync/Synchronization.h"
+#include "bishengir/Transforms/Vector/VectorFunction.h"
 
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -183,20 +184,15 @@ hivmCVCommunicationPipeline(OpPassManager &pm,
 static void
 hivmIntraCoreSyncPipeline(OpPassManager &pm,
                           const HIVMPipelineOptions &hivmPipelineOptions) {
-  if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
-      !hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
-    GraphSyncSolverOptions gssOptions;
-    gssOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
-    gssOptions.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
-    pm.nest<func::FuncOp>().addPass(createGraphSyncSolverPass(gssOptions));
-  } else {
-    InjectSyncOptions syncOptions;
-    syncOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
-    if (hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
-      syncOptions.syncMode = SyncMode::BARRIERALL;
-    }
-    pm.nest<func::FuncOp>().addPass(createInjectSyncPass(syncOptions));
-  }
+  using namespace bishengir::sync;
+  IntraCoreOptions sync;
+  if (hivmPipelineOptions.enableHIVMInjectBarrierAllSync)
+    sync.mode = IntraCoreMode::BarrierAll;
+  else if (!hivmPipelineOptions.enableHIVMGraphSyncSolver)
+    sync.mode = IntraCoreMode::Legacy;
+  sync.useUnitFlags = hivmPipelineOptions.enableHIVMUnitFlagSync;
+  sync.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
+  addIntraCoreSynchronization(pm, sync);
 }
 
 enum class CrossCoreAutoSyncMode {
@@ -208,41 +204,6 @@ enum class CrossCoreAutoSyncMode {
   // ignore this stage because their autosync flow completes in step 1.
   CCGSS_STEP_2
 };
-
-static void
-hivmCrossCoreAutoSyncINJPipeline(OpPassManager &pm,
-                                 const HIVMPipelineOptions &hivmPipelineOptions,
-                                 CrossCoreAutoSyncMode mode) {
-  if (mode == CrossCoreAutoSyncMode::CCGSS_STEP_1) {
-    canonicalizationHIVMPipeline(pm);
-    pm.addPass(
-        createMarkRealCoreTypePass(markCoreTypeOpts(hivmPipelineOptions)));
-    InjectBlockSyncOptions blockSyncOption;
-    blockSyncOption.blockAllSync =
-        hivmPipelineOptions.enableHIVMInjectBlockAllSync;
-    pm.nest<func::FuncOp>().addPass(createInjectBlockSyncPass(blockSyncOption));
-    pm.addPass(createMarkRealCoreTypePass(
-        markCoreTypeOpts(hivmPipelineOptions, /*removeCoreTypeAttrs=*/true)));
-  }
-}
-
-static void
-hivmCrossCoreAutoSyncGSSPipeline(OpPassManager &pm,
-                                 const HIVMPipelineOptions &hivmPipelineOptions,
-                                 CrossCoreAutoSyncMode mode) {
-  if (mode == CrossCoreAutoSyncMode::CCGSS_STEP_1) {
-    canonicalizationHIVMPipeline(pm);
-    pm.addPass(
-        createMarkRealCoreTypePass(markCoreTypeOpts(hivmPipelineOptions)));
-    CrossCoreGSSOptions crossCoreGSSOptions;
-    crossCoreGSSOptions.solverVersion =
-        hivmPipelineOptions.hivmSyncSolverVersion;
-    pm.nest<func::FuncOp>().addPass(
-        createCrossCoreGSSPass(crossCoreGSSOptions));
-    pm.addPass(createMarkRealCoreTypePass(
-        markCoreTypeOpts(hivmPipelineOptions, /*removeCoreTypeAttrs=*/true)));
-  }
-}
 
 static void hivmDelayedCrossCoreAutoSyncGSSPipeline(
     OpPassManager &pm, const HIVMPipelineOptions &hivmPipelineOptions,
@@ -291,16 +252,27 @@ static void
 hivmCrossCoreAutoSyncPipeline(OpPassManager &pm,
                               const HIVMPipelineOptions &hivmPipelineOptions,
                               CrossCoreAutoSyncMode mode) {
-  if (hivmPipelineOptions.disableAutoInjectBlockSync) {
+  if (hivmPipelineOptions.disableAutoInjectBlockSync)
+    return;
+  if (hivmPipelineOptions.enableHIVMCrossCoreGSS &&
+      hivmPipelineOptions.enableHIVMDelayedCrossCoreGSS) {
+    hivmDelayedCrossCoreAutoSyncGSSPipeline(pm, hivmPipelineOptions, mode);
     return;
   }
+  if (mode != CrossCoreAutoSyncMode::CCGSS_STEP_1)
+    return;
+
+  using namespace bishengir::sync;
+  CrossCoreOptions sync;
+  sync.preload = hivmPipelineOptions.enablePreload;
+  sync.workspaceMultiBufferCount = hivmPipelineOptions.setWorkspaceMultibuffer;
+  sync.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
   if (!hivmPipelineOptions.enableHIVMCrossCoreGSS) {
-    hivmCrossCoreAutoSyncINJPipeline(pm, hivmPipelineOptions, mode);
-  } else if (hivmPipelineOptions.enableHIVMDelayedCrossCoreGSS) {
-    hivmDelayedCrossCoreAutoSyncGSSPipeline(pm, hivmPipelineOptions, mode);
-  } else {
-    hivmCrossCoreAutoSyncGSSPipeline(pm, hivmPipelineOptions, mode);
+    sync.mode = CrossCoreMode::Legacy;
+    sync.blockAll = hivmPipelineOptions.enableHIVMInjectBlockAllSync;
   }
+  canonicalizationHIVMPipeline(pm);
+  addCrossCoreSynchronization(pm, sync);
 }
 
 static void addOptimizedConvertLayoutFixpipePipeline(OpPassManager &pm) {
@@ -668,7 +640,8 @@ static void hivmPreBufferizationOptimizationPipeline(
   if (hivmPipelineOptions.enableCodeMotion &&
       isCVPipeliningDisabled(hivmPipelineOptions))
     hivmCodeMotionPipeline(pm);
-  pm.addPass(hfusion::createSimplifyVFArgsPass());
+  pm.addPass(bishengir::vector::createSimplifyVectorFunctionArgumentsPass(
+      bishengir::vector::SymbolScope::ClosedDeviceModule));
   pm.nest<func::FuncOp>().addPass(createCloneTensorEmptyPass());
   pm.nest<func::FuncOp>().addPass(createHIVMInlineOTFLoadStorePass());
 }

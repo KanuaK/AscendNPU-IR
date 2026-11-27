@@ -1600,8 +1600,7 @@ bool isSkippableOp(Operation *op) {
 
 bool isExplicitlyAllowedCollapseOp(Operation *op) {
   return isa<tensor::ExtractOp, tensor::ConcatOp, tensor::PadOp,
-             tensor::ExtractSliceOp, tensor::InsertSliceOp,
-             hfusion::InterleaveOp, hfusion::DeinterleaveOp>(op);
+             tensor::ExtractSliceOp, tensor::InsertSliceOp>(op);
 }
 
 bool isContainerAllocator(Operation *op) { return isa<tensor::EmptyOp>(op); }

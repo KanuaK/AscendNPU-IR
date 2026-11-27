@@ -12,7 +12,7 @@
 #ifndef BISHENGIR_DIALECT_HIVM_PIPELINES_REGBASE_PASSES_H
 #define BISHENGIR_DIALECT_HIVM_PIPELINES_REGBASE_PASSES_H
 
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h"
+#include "bishengir/Dialect/HIVM/Pipelines/Common/KernelKindPasses.h"
 #include "bishengir/Dialect/HIVM/Pipelines/HIVMPipelineBase.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "mlir/Pass/PassOptions.h"
@@ -33,12 +33,6 @@ void buildHIVMTensorOptimizations(
 /// \note This includes the `ConvertToHIVM` pipeline.
 void buildLowerHIVMPipelines(OpPassManager &pm,
                              const HIVMPipelineOptions &hivmPipelineOptions);
-
-/// Register each RegBase HIVM pass for the kernel kinds in its HIVMPass
-/// `kernelKinds` list, and the callback that runs InferFuncCoreType after a
-/// pass with `classifyKernel` set. Both come from HIVM Passes.td.
-/// Idempotent; called by the pipeline builders themselves.
-void registerKernelKindPassesForRegbase();
 
 /// Register the "LowerHIVM" pipeline.
 void registerLowerHIVMPipelines();

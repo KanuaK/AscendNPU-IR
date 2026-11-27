@@ -18,10 +18,10 @@
 #ifndef BISHENGIR_CONVERSION_HFUSIONTOHIVM_UTILS_H
 #define BISHENGIR_CONVERSION_HFUSIONTOHIVM_UTILS_H
 
+#include "bishengir/Conversion/ToHIVM/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
-#include "bishengir/Dialect/Utils/Util.h"
-
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -31,9 +31,7 @@ namespace hfusion_conversion_utils {
 
 /// Use ins shapedType of linalg op to expand.
 /// Insert 1 into shape in axis of dimsArr, and update strides if stridedLayout
-/// exits.
-///
-/// \param shapedType ins shaped type of linalg ops
+/// exists.
 Type getExpandShapeOpResType(ShapedType shapedType, ArrayRef<int64_t> dimsArr);
 
 template <typename ConcreteOp>
@@ -44,25 +42,9 @@ std::enable_if_t<
     Value>
 createExpandShapeOp(ConcreteOp op, PatternRewriter &rewriter, Value expandSrc,
                     ShapedType targetType) {
-  auto dims = op.getDimensions();
-  ShapedType shapedType = cast<ShapedType>(expandSrc.getType());
-  Type expandShapeOpResTy = getExpandShapeOpResType(shapedType, dims);
-  int64_t outRank = cast<ShapedType>(expandSrc.getType()).getRank();
-  if (outRank != 0) {
-    // This is not a rank-0 case. Thus turn to the normal case.
-    outRank = targetType.getRank();
-  }
-  auto reassociation = reshape_utils::getReAssociation(dims, outRank);
-
-  const bool hasPureBuffer = op.hasPureBufferSemantics();
-  assert(expandSrc && "expandSrc shouldn't null.");
-  Value expandShapeOp =
-      hasPureBuffer
-          ? (Value)rewriter.create<memref::ExpandShapeOp>(
-                op.getLoc(), expandShapeOpResTy, expandSrc, reassociation)
-          : (Value)rewriter.create<tensor::ExpandShapeOp>(
-                op.getLoc(), expandShapeOpResTy, expandSrc, reassociation);
-  return expandShapeOp;
+  return bishengir::to_hivm::createExpandShapeOp(
+      rewriter, op.getLoc(), expandSrc, op.getDimensions(), targetType,
+      op.hasPureBufferSemantics());
 }
 
 Value createCollapseShapeOp(PatternRewriter &rewriter, Location loc,
@@ -72,7 +54,8 @@ Value createCollapseShapeOp(PatternRewriter &rewriter, Location loc,
 
 hivm::RoundMode mapRoundModeHFusionToHiVM(hfusion::RoundMode hsRndMode);
 
-hivm::UnsignedMode mapUnsignedModeHFusionToHiVM(hfusion::UnsignedMode hsUniMode);
+hivm::UnsignedMode
+mapUnsignedModeHFusionToHiVM(hfusion::UnsignedMode hsUniMode);
 
 } // namespace hfusion_conversion_utils
 } // namespace mlir

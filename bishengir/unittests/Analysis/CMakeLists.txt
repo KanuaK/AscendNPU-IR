@@ -19,3 +19,21 @@ target_link_options(BiShengIRAgglomerationBlockTests PRIVATE -fuse-ld=lld)
 if(TARGET check-bishengir)
   add_dependencies(check-bishengir run-BiShengIRAgglomerationBlockTests)
 endif()
+
+add_bishengir_unittest(BiShengIRSliceOverlapTests
+  PARTIAL_SOURCES_INTENDED
+  SliceOverlapTest.cpp
+)
+
+target_link_libraries(BiShengIRSliceOverlapTests PRIVATE
+  BiShengIRAccessAnalysis
+  MLIRDialectUtils
+  MLIRIR
+  MLIRSubsetOpInterface
+)
+
+target_link_options(BiShengIRSliceOverlapTests PRIVATE -fuse-ld=lld)
+
+if(TARGET check-bishengir)
+  add_dependencies(check-bishengir run-BiShengIRSliceOverlapTests)
+endif()

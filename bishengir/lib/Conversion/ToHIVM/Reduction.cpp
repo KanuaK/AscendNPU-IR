@@ -1,0 +1,232 @@
+//===- Reduction.cpp - Standard Linalg to HIVM reduction --------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "bishengir/Conversion/Compute/ScalarLoops.h"
+#include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
+#include "bishengir/Conversion/ToHIVM/Utils.h"
+#include "llvm/ADT/TypeSwitch.h"
+
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/TypeUtilities.h"
+
+using namespace mlir;
+using namespace bishengir::to_hivm;
+
+namespace {
+
+struct ReductionKindInfo {
+  hivm::ReduceOperation kind;
+  bool unsignedSrc = false;
+};
+
+FailureOr<ReductionKindInfo>
+classifyLinalgReduceCombiner(linalg::ReduceOp reduceOp, bool registerBased,
+                             PatternRewriter &rewriter) {
+  Block &body = reduceOp.getCombiner().front();
+  if (body.getNumArguments() != 2)
+    return rewriter.notifyMatchFailure(reduceOp,
+                                       "expected 2 combiner block arguments");
+
+  // Require an exact single binary combiner op followed by linalg.yield so
+  // mixed-precision casts or multi-op bodies are never silently dropped.
+  if (std::distance(body.begin(), body.end()) != 2) {
+    return rewriter.notifyMatchFailure(
+        reduceOp, "multi-op or mixed-precision linalg.reduce combiner is not "
+                  "supported by hivm.hir.vreduce");
+  }
+
+  auto yieldOp = dyn_cast<linalg::YieldOp>(body.getTerminator());
+  if (!yieldOp || yieldOp.getValues().size() != 1)
+    return rewriter.notifyMatchFailure(reduceOp,
+                                       "expected single-value linalg.yield");
+
+  Operation *bodyOp = yieldOp.getValues()[0].getDefiningOp();
+  if (!bodyOp || bodyOp->getBlock() != &body || bodyOp->getNumOperands() != 2) {
+    return rewriter.notifyMatchFailure(reduceOp,
+                                       "expected single binary combiner op");
+  }
+
+  Value arg0 = body.getArgument(0);
+  Value arg1 = body.getArgument(1);
+  Value lhs = bodyOp->getOperand(0);
+  Value rhs = bodyOp->getOperand(1);
+  if (!((lhs == arg0 && rhs == arg1) || (lhs == arg1 && rhs == arg0))) {
+    return rewriter.notifyMatchFailure(
+        reduceOp, "combiner op must directly combine input and accumulator");
+  }
+
+  Type elemType = getElementTypeOrSelf(reduceOp.getInputs()[0].getType());
+
+  if (isa<arith::AddFOp, arith::AddIOp>(bodyOp))
+    return ReductionKindInfo{hivm::ReduceOperation::sum, false};
+  if (isa<arith::XOrIOp>(bodyOp))
+    return ReductionKindInfo{hivm::ReduceOperation::xori, false};
+  if (isa<arith::OrIOp>(bodyOp)) {
+    return ReductionKindInfo{elemType.isInteger(1) ? hivm::ReduceOperation::any
+                                                   : hivm::ReduceOperation::ori,
+                             false};
+  }
+  if (isa<arith::AndIOp>(bodyOp)) {
+    return ReductionKindInfo{elemType.isInteger(1)
+                                 ? hivm::ReduceOperation::all
+                                 : hivm::ReduceOperation::andi,
+                             false};
+  }
+  if (isa<arith::MulFOp, arith::MulIOp>(bodyOp))
+    return ReductionKindInfo{hivm::ReduceOperation::prod, false};
+  // HIVM min/max propagate NaN. maxnumf/minnumf agree only when NaNs
+  // are excluded by the source operation.
+  const bool noNaNs =
+      llvm::TypeSwitch<Operation *, bool>(bodyOp)
+          .Case<arith::MaxNumFOp, arith::MinNumFOp>([](auto op) {
+            return arith::bitEnumContainsAll(op.getFastmath(),
+                                             arith::FastMathFlags::nnan);
+          })
+          .Default(false);
+  if (isa<arith::MaximumFOp, arith::MaxSIOp>(bodyOp) ||
+      (noNaNs && isa<arith::MaxNumFOp>(bodyOp)))
+    return ReductionKindInfo{hivm::ReduceOperation::max, false};
+  if (isa<arith::MinimumFOp, arith::MinSIOp>(bodyOp) ||
+      (noNaNs && isa<arith::MinNumFOp>(bodyOp)))
+    return ReductionKindInfo{hivm::ReduceOperation::min, false};
+  if (registerBased && isa<arith::MaxUIOp>(bodyOp))
+    return ReductionKindInfo{hivm::ReduceOperation::max, elemType.isInteger()};
+  if (registerBased && isa<arith::MinUIOp>(bodyOp))
+    return ReductionKindInfo{hivm::ReduceOperation::min, elemType.isInteger()};
+
+  return rewriter.notifyMatchFailure(
+      reduceOp, "unsupported linalg.reduce combiner on selected target");
+}
+
+// A hardware reduction starts from its own identity. A block argument or a
+// non-identity fill is observable even when a reduction dimension is empty.
+static bool hasIdentityInit(Value init, ReductionKindInfo reduction) {
+  if (init.getDefiningOp<tensor::EmptyOp>())
+    return true;
+  Value scalar = init;
+  if (auto fill = init.getDefiningOp<linalg::FillOp>())
+    scalar = fill.getDpsInputOperand(0)->get();
+  else if (auto broadcast = init.getDefiningOp<hivm::VBrcOp>())
+    scalar = broadcast.getDpsInputOperand(0)->get();
+  auto constant = scalar.getDefiningOp<arith::ConstantOp>();
+  auto identity = hivm::VReduceOp::getIdentity(
+      getElementTypeOrSelf(init), reduction.kind, reduction.unsignedSrc);
+  if (!constant || !identity)
+    return false;
+  Attribute value = constant.getValue();
+  if (auto splat = dyn_cast<DenseElementsAttr>(value); splat && splat.isSplat())
+    value = splat.getSplatValue<Attribute>();
+  return value == identity;
+}
+
+struct LinalgReduceOpToHIVM : public OpRewritePattern<linalg::ReduceOp> {
+  LinalgReduceOpToHIVM(MLIRContext *ctx, bool registerBased)
+      : OpRewritePattern<linalg::ReduceOp>(ctx), registerBased(registerBased) {}
+
+  LogicalResult matchAndRewrite(linalg::ReduceOp reduceOp,
+                                PatternRewriter &rewriter) const override {
+    if (failed(rejectForeignNumericAttrs(reduceOp, rewriter)))
+      return failure();
+
+    auto inputs = reduceOp.getInputs();
+    auto inits = reduceOp.getInits();
+    if (inputs.size() != 1 || inits.size() != 1)
+      return bishengir::compute::lowerToScalarLoops(reduceOp, rewriter);
+
+    const bool hasPureTensor = reduceOp.hasPureTensorSemantics();
+    const bool hasPureBuffer = reduceOp.hasPureBufferSemantics();
+    if (!hasPureTensor && !hasPureBuffer) {
+      return rewriter.notifyMatchFailure(
+          reduceOp, "linalg.reduce requires pure tensor or buffer semantics");
+    }
+
+    Type inElemTy = getElementTypeOrSelf(inputs[0].getType());
+    Type initElemTy = getElementTypeOrSelf(inits[0].getType());
+    if (inElemTy != initElemTy)
+      return bishengir::compute::lowerToScalarLoops(reduceOp, rewriter);
+    auto kindInfo =
+        classifyLinalgReduceCombiner(reduceOp, registerBased, rewriter);
+    if (failed(kindInfo))
+      return bishengir::compute::lowerToScalarLoops(reduceOp, rewriter);
+    auto inputType = cast<ShapedType>(inputs.front().getType());
+    if (llvm::any_of(reduceOp.getDimensions(), [&](int64_t dim) {
+          return inputType.getDimSize(dim) == 0;
+        })) {
+      if (hasPureTensor)
+        rewriter.replaceOp(reduceOp, inits.front());
+      else
+        rewriter.eraseOp(reduceOp);
+      return success();
+    }
+    if (!hasIdentityInit(inits.front(), *kindInfo) ||
+        llvm::any_of(reduceOp.getDimensions(), [&](int64_t dim) {
+          return inputType.isDynamicDim(dim);
+        })) {
+      return bishengir::compute::lowerToScalarLoops(reduceOp, rewriter);
+    }
+
+    auto *ctx = rewriter.getContext();
+    auto targetExpandShapeType = cast<ShapedType>(inputs[0].getType());
+    Value expandedInit = createExpandShapeOp(
+        rewriter, reduceOp.getLoc(), inits[0], reduceOp.getDimensions(),
+        targetExpandShapeType, hasPureBuffer);
+
+    SmallVector<Type> resTypeVec;
+    if (hasPureTensor)
+      resTypeVec.push_back(expandedInit.getType());
+
+    auto reduceOpAttr = hivm::ReduceOpAttr::get(ctx, kindInfo->kind);
+    hivm::VReduceOp hivmOp =
+        registerBased ? rewriter.create<hivm::VReduceOp>(
+                            reduceOp.getLoc(), TypeRange(resTypeVec), inputs[0],
+                            ValueRange{expandedInit}, reduceOpAttr,
+                            BoolAttr::get(ctx, kindInfo->unsignedSrc),
+                            BoolAttr{}, reduceOp.getDimensionsAttr())
+                      : rewriter.create<hivm::VReduceOp>(
+                            reduceOp.getLoc(), TypeRange(resTypeVec), inputs[0],
+                            ValueRange{expandedInit}, reduceOpAttr,
+                            reduceOp.getDimensionsAttr(), Value{});
+
+    if (registerBased && reduceOp->hasAttr("already_initialize_init")) {
+      hivmOp->setDiscardableAttr("already_initialize_init", UnitAttr::get(ctx));
+    }
+
+    Value collapseSrc =
+        hasPureTensor ? hivmOp.getResult()[0] : hivmOp.getDstValue();
+    int64_t outRank = cast<ShapedType>(inits[0].getType()).getRank();
+    if (outRank != 0)
+      outRank = cast<ShapedType>(collapseSrc.getType()).getRank();
+    auto reassociation = getReAssociation(reduceOp.getDimensions(), outRank);
+
+    Value collapsed =
+        createCollapseShapeOp(rewriter, reduceOp.getLoc(), collapseSrc,
+                              inits[0].getType(), reassociation, hasPureTensor);
+
+    if (hasPureTensor)
+      rewriter.replaceOp(reduceOp, ValueRange{collapsed});
+    else
+      rewriter.eraseOp(reduceOp);
+    return success();
+  }
+
+private:
+  const bool registerBased;
+};
+
+} // namespace
+
+void bishengir::to_hivm::populateLinalgReductionPatterns(
+    RewritePatternSet &patterns, DeviceMappingOptions options) {
+  patterns.add<LinalgReduceOpToHIVM>(patterns.getContext(),
+                                     options.registerBased);
+}

@@ -16,10 +16,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeLinalg.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/TransformOps/GenericUnroller.h"
+#include "bishengir/Dialect/HIVM/TransformOps/LiftToLinalg.h"
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeResult.h"
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeTransformOps.h"
+#include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -150,11 +152,10 @@ module {
 class VectorizeLinalgTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    registry
-        .insert<arith::ArithDialect, func::FuncDialect, linalg::LinalgDialect,
-                math::MathDialect, scf::SCFDialect, tensor::TensorDialect,
-                transform::TransformDialect, vector::VectorDialect,
-                hivm::HIVMDialect, hfusion::HFusionDialect>();
+    registry.insert<arith::ArithDialect, func::FuncDialect,
+                    linalg::LinalgDialect, math::MathDialect, scf::SCFDialect,
+                    tensor::TensorDialect, transform::TransformDialect,
+                    vector::VectorDialect, hivm::HIVMDialect>();
     hivm::registerVectorizeTransformDialectExtension(registry);
     linalg::registerTransformDialectExtension(registry);
     linalg::registerTilingInterfaceExternalModels(registry);
@@ -207,7 +208,7 @@ TEST_F(VectorizeLinalgTest, FlattensExistingMaskedComputations) {
                     %passthrough: vector<1x4xf16>) -> vector<1x4xf16> {
         %zero = arith.constant dense<0.0> : vector<1x4xf32>
         %sum = arith.addf %input, %zero : vector<1x4xf32>
-        %narrow = arith.truncf %sum {round_mode = #hfusion.round_mode<rint>,
+        %narrow = hivm.hir.device_cast %sum {cast = #hivm.cast<cast_signed>, round_mode = #hivm.round_mode<rint>,
                                    enable_saturate = true}
             : vector<1x4xf32> to vector<1x4xf16>
         %result = arith.select %mask, %narrow, %passthrough
@@ -231,7 +232,7 @@ TEST_F(VectorizeLinalgTest, FlattensExistingMaskedComputations) {
         EXPECT_EQ(vector.getRank(), 1);
   });
   EXPECT_EQ(computations, 3u);
-  function.walk([&](arith::TruncFOp operation) {
+  function.walk([&](hivm::DeviceCastOp operation) {
     EXPECT_TRUE(operation->hasAttr("enable_saturate"));
     EXPECT_TRUE(operation->hasAttr("round_mode"));
   });
@@ -327,6 +328,53 @@ TEST_F(VectorizeLinalgTest, CheckResultRejectsLinalgLeftover) {
   FailureOr<int64_t> cost = hivm::checkVectorizedFunctions({function}, error);
   EXPECT_TRUE(failed(cost));
   EXPECT_FALSE(error.empty());
+}
+
+TEST_F(VectorizeLinalgTest,
+       NativeCoreHandlesCastAndTaggedUnrollWithoutHFusion) {
+  auto payload = parse(R"mlir(
+    module {
+      func.func private @vf(%src: tensor<8xf32>, %castInit: tensor<8xf16>,
+                            %redInit: tensor<1xf16>) -> tensor<1xf16>
+          attributes {hivm.vector_function, no_inline} {
+        %cast = hivm.hir.vcast {enable_saturate = true}
+            ins(%src : tensor<8xf32>) outs(%castInit : tensor<8xf16>)
+            round_mode = <floor> -> tensor<8xf16>
+        %prod = hivm.hir.vreduce<prod> ins(%cast : tensor<8xf16>)
+            outs(%redInit : tensor<1xf16>) reduce_dims = [0] -> tensor<1xf16>
+        return %prod : tensor<1xf16>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(payload.get());
+
+  func::FuncOp function = getOnlyFunction(*payload);
+  std::string error;
+  ASSERT_TRUE(succeeded(hivm::liftFunctionsToLinalg({function}, error)))
+      << error;
+  ASSERT_TRUE(succeeded(hivm::unrollGenericReductions(
+      {function}, /*onlyScalarizeTagged=*/true, error)))
+      << error;
+  ASSERT_TRUE(succeeded(vectorize(*payload, error))) << error;
+  ASSERT_TRUE(succeeded(hivm::cleanupFunctions({function}, error))) << error;
+  FailureOr<int64_t> cost = hivm::checkVectorizedFunctions({function}, error);
+  ASSERT_TRUE(succeeded(cost)) << error;
+
+  bool sawNativeTruncF = false;
+  bool sawScalarFor = false;
+  function.walk([&](hivm::DeviceCastOp truncF) {
+    if (isa<VectorType>(truncF.getOut().getType())) {
+      auto rnd = hivm::resolveNumericRoundMode(truncF.getOperation());
+      ASSERT_TRUE(succeeded(rnd));
+      ASSERT_TRUE(rnd->has_value());
+      EXPECT_EQ(**rnd, hivm::RoundMode::FLOOR);
+      EXPECT_TRUE(hivm::getNumericEnableSaturate(truncF.getOperation()));
+      sawNativeTruncF = true;
+    }
+  });
+  function.walk([&](scf::ForOp) { sawScalarFor = true; });
+  EXPECT_TRUE(sawNativeTruncF);
+  EXPECT_TRUE(sawScalarFor);
 }
 
 } // namespace

@@ -1,0 +1,5 @@
+add_bishengir_unittest(BiShengIRDeviceLinkerTests
+  DeviceLinkerTest.cpp
+)
+
+target_link_libraries(BiShengIRDeviceLinkerTests PRIVATE BiShengIRDeviceLinker)

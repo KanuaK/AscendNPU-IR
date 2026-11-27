@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipelineV2.h"
+#include "bishengir/Compiler/InputPipeline.h"
 
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
@@ -131,7 +132,14 @@ void buildV2HIRPipeline(OpPassManager &pm,
   if (config.getEnableHfusionCompile()) {
     auto options = std::make_unique<hfusion::HFusionPipelineOptions>();
     setupV2HFusionPipelineOptions(*options, config);
-    hfusion::regbase::buildHFusionPipelines(pm, *options);
+    bishengir::compiler::addInputPipeline(
+        pm,
+        config.getEnableTritonKernelCompile() &&
+            config.getEnableHIVMCompile() &&
+            !config.getEnableSimdSimtMixCompile(),
+        [&](OpPassManager &input) {
+          hfusion::regbase::buildHFusionPipelines(input, *options);
+        });
   }
 
   if (config.getEnableHIVMCompile()) {
@@ -139,6 +147,9 @@ void buildV2HIRPipeline(OpPassManager &pm,
         std::make_unique<hivm::ConvertToHIVMPipelineOptions>();
     convertOptions->enableTritonKernelCompile =
         config.getEnableTritonKernelCompile();
+    convertOptions->enableUbufSaving = config.getEnableUbufSaving();
+    convertOptions->disableSizeAlignForCast =
+        config.getDisableSizeAlignForCast();
     convertOptions->enableRegBaseHIVMPipe = true;
     auto options = std::make_unique<hivm::HIVMPipelineOptions>();
     setupHIVMPipelineOptions(*options, config);

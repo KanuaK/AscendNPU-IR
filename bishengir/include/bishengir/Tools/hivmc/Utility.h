@@ -12,6 +12,7 @@
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Pipelines/Passes.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Target/CodeGen/DeviceLinker.h"
 #include "bishengir/Tools/Utils/AuxBitcodePaths.h"
 #include "bishengir/Tools/Utils/Utils.h"
 #include "bishengir/Tools/hivmc/Config.h"
@@ -51,6 +52,11 @@ VALUET getOrDefault(const std::map<KEYT, VALUET> &map, KEYT key,
 }
 
 namespace bishengir {
+
+llvm::LogicalResult runDeviceLink(codegen::DeviceLinkMode mode,
+                                  llvm::StringRef linkerDir,
+                                  llvm::ArrayRef<llvm::StringRef> inputs,
+                                  llvm::StringRef output, bool enableSanitizer);
 
 struct DeviceTargetInfo {
   explicit DeviceTargetInfo(const std::string &arch, SubCoreTarget coreType)

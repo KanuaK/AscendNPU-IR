@@ -138,6 +138,21 @@ def HIVMLiftToLinalgOp
   }];
 }
 
+def HIVMUnrollGenericOp
+    : Op<Transform_Dialect, "hivm.unroll_generic",
+         [DeclareOpInterfaceMethods<TransformOpInterface>,
+          DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let summary = "Scalarize non-vectorizable linalg.reduce ops in vector functions.";
+
+  let arguments = (ins TransformHandleTypeInterface:$vfs,
+      DefaultValuedAttr<BoolAttr, "false">:$only_scalarize_tagged);
+  let results = (outs TransformHandleTypeInterface:$result);
+
+  let assemblyFormat = [{
+    $vfs attr-dict `:` functional-type(operands, results)
+  }];
+}
+
 def HIVMVectorizeOp
     : Op<Transform_Dialect, "hivm.vectorize",
          [DeclareOpInterfaceMethods<TransformOpInterface>,

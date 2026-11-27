@@ -76,3 +76,46 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
     return %1 : tensor<16x16x16xf16>
   }
 }
+
+// -----
+
+module {
+  // CHECK-LABEL: func.func @test_workspace_reuse_32b_non_overlapping
+  func.func @test_workspace_reuse_32b_non_overlapping(
+      %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+      %src: memref<4xi32>,
+      %dst: memref<4xi32>) {
+    // CHECK: %[[C0:.*]] = arith.constant 0 : index
+    // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[C0]]] : from memref<?xi8> to memref<4xi32>
+    %ws0 = memref_ext.alloc_workspace() from %arg0 : from memref<?xi8> to memref<4xi32>
+    hivm.hir.store ins(%src : memref<4xi32>) outs(%ws0 : memref<4xi32>)
+    hivm.hir.load ins(%ws0 : memref<4xi32>) outs(%dst : memref<4xi32>)
+    // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[C0]]] : from memref<?xi8> to memref<4xi32>
+    %ws1 = memref_ext.alloc_workspace() from %arg0 : from memref<?xi8> to memref<4xi32>
+    hivm.hir.store ins(%src : memref<4xi32>) outs(%ws1 : memref<4xi32>)
+    hivm.hir.load ins(%ws1 : memref<4xi32>) outs(%dst : memref<4xi32>)
+    return
+  }
+}
+
+// -----
+
+module {
+  // CHECK-LABEL: func.func @test_workspace_overlap_32b_aligned
+  func.func @test_workspace_overlap_32b_aligned(
+      %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+      %src: memref<4xi32>,
+      %dst: memref<4xi32>) {
+    // CHECK-DAG: %[[C0:.*]] = arith.constant 0 : index
+    // CHECK-DAG: %[[C32:.*]] = arith.constant 32 : index
+    // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[C0]]] : from memref<?xi8> to memref<4xi32>
+    %ws0 = memref_ext.alloc_workspace() from %arg0 : from memref<?xi8> to memref<4xi32>
+    // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[C32]]] : from memref<?xi8> to memref<4xi32>
+    %ws1 = memref_ext.alloc_workspace() from %arg0 : from memref<?xi8> to memref<4xi32>
+    hivm.hir.store ins(%src : memref<4xi32>) outs(%ws0 : memref<4xi32>)
+    hivm.hir.store ins(%src : memref<4xi32>) outs(%ws1 : memref<4xi32>)
+    hivm.hir.load ins(%ws0 : memref<4xi32>) outs(%dst : memref<4xi32>)
+    hivm.hir.load ins(%ws1 : memref<4xi32>) outs(%dst : memref<4xi32>)
+    return
+  }
+}

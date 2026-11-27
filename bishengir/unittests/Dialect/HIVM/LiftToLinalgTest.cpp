@@ -17,12 +17,17 @@
 
 #include "bishengir/Dialect/HIVM/TransformOps/LiftToLinalg.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/TransformOps/GenericUnroller.h"
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeTransformOps.h"
+#include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include <limits>
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Transform/IR/TransformOps.h"
 #include "mlir/Dialect/Transform/Interfaces/TransformInterfaces.h"
@@ -223,7 +228,7 @@ protected:
   void SetUp() override {
     registry
         .insert<arith::ArithDialect, func::FuncDialect, linalg::LinalgDialect,
-                math::MathDialect, tensor::TensorDialect,
+                math::MathDialect, scf::SCFDialect, tensor::TensorDialect,
                 transform::TransformDialect, hivm::HIVMDialect>();
     hivm::registerVectorizeTransformDialectExtension(registry);
     context = std::make_unique<MLIRContext>(registry);
@@ -232,6 +237,7 @@ protected:
     context->loadDialect<func::FuncDialect>();
     context->loadDialect<linalg::LinalgDialect>();
     context->loadDialect<math::MathDialect>();
+    context->loadDialect<scf::SCFDialect>();
   }
 
   OwningOpRef<ModuleOp> parse(StringRef source) {
@@ -543,6 +549,315 @@ TEST_F(LiftToLinalgTest, LiftOpRejectsNonFunction) {
 
   EXPECT_TRUE(
       failed(runLiftOp(*payload, payload->getOperation(), kLiftLibrary)));
+}
+
+TEST_F(LiftToLinalgTest, LiftsVCastNumericBoundariesWithoutHFusion) {
+  auto payload = parse(R"mlir(
+    module {
+      func.func @numeric_casts(%f: tensor<8xf32>, %finit: tensor<8xf32>,
+                               %hinit: tensor<8xf16>, %i32init: tensor<8xi32>,
+                               %i32in: tensor<8xi32>, %i8in: tensor<8xi8>,
+                               %i8init: tensor<8xi8>, %b: tensor<8xi1>)
+          -> (tensor<8xf16>, tensor<8xf32>, tensor<8xi32>, tensor<8xi8>,
+              tensor<8xf16>, tensor<8xf32>) {
+        // Float narrowing with saturation and ties-to-even (rint).
+        %c0 = hivm.hir.vcast {enable_saturate = true, enable_overflow = true}
+            ins(%f : tensor<8xf32>) outs(%hinit : tensor<8xf16>)
+            round_mode = <rint> -> tensor<8xf16>
+        // Same-type float rounding preserving floor semantics (negatives).
+        %c1 = hivm.hir.vcast ins(%f : tensor<8xf32>) outs(%finit : tensor<8xf32>)
+            round_mode = <floor> -> tensor<8xf32>
+        // Float-to-signed-int with ties-away-from-zero (round).
+        %c2 = hivm.hir.vcast ins(%f : tensor<8xf32>) outs(%i32init : tensor<8xi32>)
+            round_mode = <round> cast = <cast_signed> -> tensor<8xi32>
+        // Signed integer narrowing with overflow/wrap (truncwithoverflow).
+        %c3 = hivm.hir.vcast {enable_saturate = false,
+                              hivm.unsigned_mode = #hivm.unsigned_mode<si2si>}
+            ins(%i32in : tensor<8xi32>) outs(%i8init : tensor<8xi8>)
+            round_mode = <truncwithoverflow> -> tensor<8xi8>
+        // Unsigned int-to-float conversion uses arith.uitofp.
+        %c4 = hivm.hir.vcast ins(%i8in : tensor<8xi8>) outs(%hinit : tensor<8xf16>)
+            round_mode = <rint> cast = <cast_unsigned> -> tensor<8xf16>
+        // i1 -> f32 must treat i1 as unsigned {0, 1}, not signed {0, -1}.
+        %c5 = hivm.hir.vcast ins(%b : tensor<8xi1>) outs(%finit : tensor<8xf32>)
+            round_mode = <rint> -> tensor<8xf32>
+        return %c0, %c1, %c2, %c3, %c4, %c5
+            : tensor<8xf16>, tensor<8xf32>, tensor<8xi32>, tensor<8xi8>,
+              tensor<8xf16>, tensor<8xf32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(payload.get());
+
+  std::string error;
+  ASSERT_TRUE(succeeded(runEngine(*payload, error))) << error;
+  ASSERT_TRUE(succeeded(verify(payload.get())));
+
+  func::FuncOp function = lookupFunction(*payload, "numeric_casts");
+  bool sawTruncF = false;
+  bool sawMathRoundFloor = false;
+  bool sawFPToSIRound = false;
+  bool sawTruncIWrap = false;
+  bool sawU8ToF16 = false;
+  bool sawBoolSelect = false;
+
+  function.walk([&](Operation *op) {
+    EXPECT_FALSE(isa<hivm::VCastOp>(op));
+    if (auto cast = dyn_cast<hivm::DeviceCastOp>(op)) {
+      EXPECT_EQ(cast.getRoundMode(), hivm::RoundMode::RINT);
+      EXPECT_TRUE(cast.getEnableSaturate());
+      sawTruncF = true;
+    } else if (isa<math::FloorOp>(op)) {
+      sawMathRoundFloor = true;
+    } else if (auto fpToSI = dyn_cast<arith::FPToSIOp>(op)) {
+      EXPECT_TRUE(fpToSI.getIn().getDefiningOp<math::RoundOp>());
+      sawFPToSIRound = true;
+    } else if (isa<arith::TruncIOp>(op)) {
+      sawTruncIWrap = true;
+    } else if (auto uiToFP = dyn_cast<arith::UIToFPOp>(op)) {
+      if (uiToFP.getIn().getType().isInteger(8) && uiToFP.getType().isF16())
+        sawU8ToF16 = true;
+    } else if (auto select = dyn_cast<arith::SelectOp>(op)) {
+      if (select.getCondition().getType().isInteger(1) &&
+          select.getType().isF32())
+        sawBoolSelect = true;
+    }
+  });
+
+  EXPECT_TRUE(sawTruncF);
+  EXPECT_TRUE(sawMathRoundFloor);
+  EXPECT_TRUE(sawFPToSIRound);
+  EXPECT_TRUE(sawTruncIWrap);
+  EXPECT_TRUE(sawU8ToF16);
+  EXPECT_TRUE(sawBoolSelect);
+}
+
+TEST_F(LiftToLinalgTest, EmitNumericScalarCastPreservesAllBoundaries) {
+  auto module = parse(R"mlir(
+    module {
+      func.func @scalar_boundaries(%f: f32, %i32v: i32, %b: i1) {
+        return
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module.get());
+
+  func::FuncOp fn = lookupFunction(*module, "scalar_boundaries");
+  OpBuilder builder(fn.getBody().front().getTerminator());
+  Location loc = fn.getLoc();
+  Value fVal = fn.getArgument(0);
+  Value i32Val = fn.getArgument(1);
+  Value bVal = fn.getArgument(2);
+
+  // Clipping happens before truncation, using a comparison in the source
+  // domain. Both bounds are observable when a signed i32 becomes unsigned i8.
+  hivm::NumericCastSemantics clip;
+  clip.enableSaturate = true;
+  clip.unsignedMode = hivm::UnsignedMode::UI2SI;
+  auto ui2si = hivm::emitNumericScalarCast(builder, loc, i32Val,
+                                           builder.getI8Type(), clip);
+  ASSERT_TRUE(succeeded(ui2si));
+  auto narrow = ui2si->getDefiningOp<arith::TruncIOp>();
+  ASSERT_TRUE(narrow);
+  EXPECT_TRUE(narrow.getIn().getDefiningOp<arith::MinUIOp>());
+
+  clip.unsignedMode = hivm::UnsignedMode::SI2UI;
+  auto si2ui = hivm::emitNumericScalarCast(builder, loc, i32Val,
+                                           builder.getI8Type(), clip);
+  ASSERT_TRUE(succeeded(si2ui));
+  narrow = si2ui->getDefiningOp<arith::TruncIOp>();
+  ASSERT_TRUE(narrow);
+  auto ceiling = narrow.getIn().getDefiningOp<arith::MinSIOp>();
+  ASSERT_TRUE(ceiling);
+  EXPECT_TRUE(ceiling.getLhs().getDefiningOp<arith::MaxSIOp>());
+
+  clip.enableSaturate = false;
+  auto wrapped = hivm::emitNumericScalarCast(builder, loc, i32Val,
+                                             builder.getI8Type(), clip);
+  ASSERT_TRUE(succeeded(wrapped));
+  narrow = wrapped->getDefiningOp<arith::TruncIOp>();
+  ASSERT_TRUE(narrow);
+  EXPECT_EQ(narrow.getIn(), i32Val);
+
+  // Bitcast preserves raw bits via arith.bitcast.
+  hivm::NumericCastSemantics bitcastSem;
+  bitcastSem.castFn = hivm::TypeFn::bitcast;
+  auto resBitcast = hivm::emitNumericScalarCast(
+      builder, loc, fVal, builder.getI32Type(), bitcastSem);
+  ASSERT_TRUE(succeeded(resBitcast));
+  EXPECT_TRUE(isa<arith::BitcastOp>(resBitcast->getDefiningOp()));
+
+  // i1 widening to integer treats i1 as unsigned {0, 1}.
+  hivm::NumericCastSemantics boolWiden;
+  boolWiden.roundMode = hivm::RoundMode::RINT;
+  auto resBoolToI32 = hivm::emitNumericScalarCast(
+      builder, loc, bVal, builder.getI32Type(), boolWiden);
+  ASSERT_TRUE(succeeded(resBoolToI32));
+  EXPECT_TRUE(isa<arith::ExtUIOp>(resBoolToI32->getDefiningOp()));
+
+  ASSERT_TRUE(succeeded(verify(module.get())));
+}
+
+TEST_F(LiftToLinalgTest, ConstantFoldingAgreesWithCastValues) {
+  auto payload = parse(R"mlir(
+    module {
+      func.func @folded() -> (f32, f32, f32, f32, i8, i8, i1, i1) {
+        %f = arith.constant 0.0 : f32
+        %i = arith.constant 0 : i8
+        %b = arith.constant false
+        return %f, %f, %f, %f, %i, %i, %b, %b : f32, f32, f32, f32, i8, i8, i1, i1
+      }
+    })mlir");
+  ASSERT_TRUE(payload);
+  auto fn = lookupFunction(*payload, "folded");
+  auto ret = cast<func::ReturnOp>(fn.front().getTerminator());
+  OpBuilder b(ret);
+  auto loc = ret.getLoc();
+  auto fp = [&](double n) -> Value {
+    return b.create<arith::ConstantOp>(loc, b.getF32FloatAttr(n));
+  };
+  auto integer = b.create<arith::ConstantOp>(loc, b.getI8IntegerAttr(-1));
+  SmallVector<Value> results;
+  hivm::NumericCastSemantics modes;
+  for (auto [input, mode] : {std::pair{2.5, hivm::RoundMode::RINT},
+                             std::pair{-2.5, hivm::RoundMode::ROUND},
+                             std::pair{1.75, hivm::RoundMode::FLOOR},
+                             std::pair{-1.75, hivm::RoundMode::CEIL}}) {
+    modes.roundMode = mode;
+    auto r =
+        hivm::emitNumericScalarCast(b, loc, fp(input), b.getF32Type(), modes);
+    ASSERT_TRUE(succeeded(r));
+    results.push_back(*r);
+  }
+  modes.enableSaturate = true;
+  for (auto mode : {hivm::UnsignedMode::UI2SI, hivm::UnsignedMode::SI2UI}) {
+    modes.unsignedMode = mode;
+    auto r = hivm::emitNumericScalarCast(b, loc, integer, b.getI8Type(), modes);
+    ASSERT_TRUE(succeeded(r));
+    results.push_back(*r);
+  }
+  for (double v : {std::numeric_limits<double>::quiet_NaN(), -0.0}) {
+    auto r = hivm::emitNumericScalarCast(b, loc, fp(v), b.getI1Type(), modes);
+    ASSERT_TRUE(succeeded(r));
+    results.push_back(*r);
+  }
+  ret->setOperands(results);
+  ASSERT_TRUE(
+      succeeded(applyPatternsGreedily(fn, RewritePatternSet(b.getContext()))));
+  for (auto [i, expected] :
+       llvm::enumerate(SmallVector<double>{2, -3, 1, -1})) {
+    auto value = ret.getOperand(i).getDefiningOp<arith::ConstantOp>();
+    ASSERT_TRUE(value);
+    EXPECT_EQ(cast<FloatAttr>(value.getValue()).getValueAsDouble(), expected);
+  }
+  for (auto [i, expected] :
+       llvm::enumerate(SmallVector<uint64_t>{127, 0, 1, 0})) {
+    auto value = ret.getOperand(i + 4).getDefiningOp<arith::ConstantOp>();
+    ASSERT_TRUE(value);
+    EXPECT_EQ(cast<IntegerAttr>(value.getValue()).getValue().getZExtValue(),
+              expected);
+  }
+}
+
+TEST_F(LiftToLinalgTest, UnrollsTaggedReductionsWithoutHFusion) {
+  auto payload = parse(R"mlir(
+    module {
+      func.func @reductions(%a: tensor<8xf16>, %pinit: tensor<1xf16>,
+                            %sinit: tensor<1xf16>)
+          -> (tensor<1xf16>, tensor<1xf16>) {
+        %prod = hivm.hir.vreduce<prod> ins(%a : tensor<8xf16>)
+            outs(%pinit : tensor<1xf16>) reduce_dims = [0] -> tensor<1xf16>
+        %sum = hivm.hir.vreduce<sum> ins(%a : tensor<8xf16>)
+            outs(%sinit : tensor<1xf16>) reduce_dims = [0] -> tensor<1xf16>
+        return %prod, %sum : tensor<1xf16>, tensor<1xf16>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(payload.get());
+
+  std::string error;
+  ASSERT_TRUE(succeeded(runEngine(*payload, error))) << error;
+  func::FuncOp function = lookupFunction(*payload, "reductions");
+
+  // Only prod is tagged for scalarization; sum stays as a vectorizable reduce.
+  ASSERT_TRUE(succeeded(hivm::unrollGenericReductions(
+      {function}, /*onlyScalarizeTagged=*/true, error)))
+      << error;
+  ASSERT_TRUE(succeeded(verify(payload.get())));
+
+  unsigned remainingReduces = 0;
+  bool sawF32Promote = false;
+  bool sawF32Mul = false;
+  bool sawTruncBackToF16 = false;
+  function.walk([&](Operation *op) {
+    if (auto red = dyn_cast<linalg::ReduceOp>(op)) {
+      ++remainingReduces;
+      EXPECT_FALSE(red->hasAttr(hivm::kForceScalarizeReduceAttr));
+    }
+    if (auto ext = dyn_cast<arith::ExtFOp>(op)) {
+      if (ext.getIn().getType().isF16() && ext.getType().isF32())
+        sawF32Promote = true;
+    }
+    if (auto mul = dyn_cast<arith::MulFOp>(op)) {
+      if (mul.getType().isF32())
+        sawF32Mul = true;
+    }
+    if (auto trunc = dyn_cast<arith::TruncFOp>(op)) {
+      if (trunc.getIn().getType().isF32() && trunc.getType().isF16())
+        sawTruncBackToF16 = true;
+    }
+  });
+  EXPECT_EQ(remainingReduces, 1u);
+  EXPECT_TRUE(sawF32Promote);
+  EXPECT_TRUE(sawF32Mul);
+  EXPECT_TRUE(sawTruncBackToF16);
+}
+
+TEST_F(LiftToLinalgTest, UnrollGenericTransformOpExecutesWithoutHFusion) {
+  auto payload = parse(R"mlir(
+    module {
+      func.func @prod_reduce(%a: tensor<8xf32>, %init: tensor<1xf32>)
+          -> tensor<1xf32> {
+        %prod = hivm.hir.vreduce<prod> ins(%a : tensor<8xf32>)
+            outs(%init : tensor<1xf32>) reduce_dims = [0] -> tensor<1xf32>
+        return %prod : tensor<1xf32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(payload.get());
+
+  auto library = parse(R"mlir(
+    module attributes {transform.with_named_sequence} {
+      transform.named_sequence @entry(%root: !transform.any_op)
+          -> !transform.any_op {
+        %lifted = transform.hivm.lift_to_linalg %root
+            : (!transform.any_op) -> !transform.any_op
+        %unrolled = transform.hivm.unroll_generic %lifted
+            {only_scalarize_tagged = true}
+            : (!transform.any_op) -> !transform.any_op
+        transform.yield %unrolled : !transform.any_op
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(library.get());
+
+  auto entry = library->lookupSymbol<transform::NamedSequenceOp>("entry");
+  ASSERT_TRUE(entry);
+  func::FuncOp target = lookupFunction(*payload, "prod_reduce");
+  transform::TransformState state =
+      transform::detail::makeTransformStateForTesting(&entry.getBody(),
+                                                      payload->getOperation());
+  Block &body = entry.getBody().front();
+  ASSERT_TRUE(succeeded(mapEntryRoot(body, target.getOperation(), state)));
+  ASSERT_TRUE(succeeded(applyBody(body, state)));
+  ASSERT_TRUE(succeeded(verify(payload.get())));
+
+  bool hasReduce = false;
+  bool hasFor = false;
+  target.walk([&](linalg::ReduceOp) { hasReduce = true; });
+  target.walk([&](scf::ForOp) { hasFor = true; });
+  EXPECT_FALSE(hasReduce);
+  EXPECT_TRUE(hasFor);
 }
 
 } // namespace

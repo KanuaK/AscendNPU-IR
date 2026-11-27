@@ -36,6 +36,21 @@ include "mlir/Dialect/LLVMIR/LLVMTypes.td"
 // HIVM Dialect operations.
 //===----------------------------------------------------------------------===//
 
+// Scalar and vector forms share these typed properties through Linalg
+// vectorization. Constant folding cannot erase a target saturation mode.
+def HIVM_CastLaneType : AnyTypeOf<[AnyFloat, AnySignlessInteger,
+                                   VectorOf<[AnyFloat, AnySignlessInteger]>,
+                                   RankedTensorOf<[AnyFloat, AnySignlessInteger]>]>;
+def DeviceCastOp : HIVM_Op<"device_cast", !listconcat([Pure, SameOperandsAndResultShape],
+                                                      ElementwiseMappable.traits)> {
+  let summary = "Convert scalar or vector lanes with device floating-point cast semantics";
+  let arguments = (ins HIVM_CastLaneType:$in, HIVM_RoundModeAttr:$round_mode,
+                       HIVM_TypeFnAttr:$cast, BoolAttr:$enable_saturate);
+  let results = (outs HIVM_CastLaneType:$out);
+  let assemblyFormat = "$in attr-dict `:` type($in) `to` type($out)";
+  let hasVerifier = 1;
+}
+
 def GetBlockIdxOp : HIVM_Op<"get_block_idx", [Pure, CubeVectorCoreTypeTrait]> {
   let summary = "Get block idx of the current device thread used for parallelization.";
   let description = [{

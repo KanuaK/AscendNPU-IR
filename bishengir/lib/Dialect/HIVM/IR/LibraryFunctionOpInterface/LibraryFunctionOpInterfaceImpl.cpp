@@ -429,6 +429,8 @@ std::string getDebugOpLibraryCallName(DebugOp concreteOp,
                                        : hivm::TypeFn::cast_signed);
   };
 
+  if (concreteOp.getDebugtype() == "print_prefix")
+    return "_mlir_ciface_print_prefix";
   std::string callName = concreteOp.getDebugtype().str();
   auto argTy = concreteOp.getArg().getType();
   if (isa<ShapedType>(argTy)) {

@@ -642,6 +642,9 @@ void buildBiShengHIRPipeline(OpPassManager &pm,
         std::make_unique<hivm::ConvertToHIVMPipelineOptions>();
     convertOptions->enableTritonKernelCompile =
         config.getEnableTritonKernelCompile();
+    convertOptions->enableUbufSaving = config.getEnableUbufSaving();
+    convertOptions->disableSizeAlignForCast =
+        config.getDisableSizeAlignForCast();
     convertOptions->enableRegBaseHIVMPipe =
         hacc::utils::isRegBasedArch(config.getTarget());
     auto options = std::make_unique<hivm::HIVMPipelineOptions>();

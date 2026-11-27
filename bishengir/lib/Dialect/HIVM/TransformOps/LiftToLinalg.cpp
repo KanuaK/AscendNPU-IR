@@ -16,16 +16,16 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/TransformOps/LiftToLinalg.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Interfaces/VectorizableOpInterface.h"
+#include "bishengir/Dialect/HIVM/TransformOps/GenericUnroller.h"
 #include "bishengir/Dialect/HIVM/TransformOps/Partition.h"
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeTransformOps.h"
+#include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
-#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
@@ -775,37 +775,37 @@ public:
     auto form = inspectElementwiseForm(op, 1, 1, liftContext.error);
     if (failed(form))
       return failure();
-    auto round =
-        hfusion::symbolizeRoundMode(stringifyRoundMode(op.getRoundMode()));
-    auto kind = hfusion::symbolizeTypeFn(stringifyTypeFn(op.getCast()));
-    if (!round || !kind)
+
+    NumericCastSemantics semantics = extractNumericCastSemantics(op);
+    Location loc = op.getLoc();
+    SmallVector<Type> resultTypes;
+    for (Value output : form->outputs)
+      resultTypes.push_back(output.getType());
+    SmallVector<utils::IteratorType> iteratorTypes(
+        form->rank, utils::IteratorType::parallel);
+
+    bool emitFailed = false;
+    auto generic = rewriter.create<linalg::GenericOp>(
+        loc, TypeRange(resultTypes), form->inputs, form->outputs,
+        form->indexingMaps, iteratorTypes,
+        [&](OpBuilder &bodyBuilder, Location bodyLoc, ValueRange arguments) {
+          FailureOr<Value> casted =
+              emitNumericScalarCast(bodyBuilder, bodyLoc, arguments[0],
+                                    arguments[1].getType(), semantics);
+          if (failed(casted)) {
+            emitFailed = true;
+            bodyBuilder.create<linalg::YieldOp>(bodyLoc, arguments[1]);
+            return;
+          }
+          bodyBuilder.create<linalg::YieldOp>(bodyLoc, *casted);
+        });
+    if (emitFailed) {
+      rewriter.eraseOp(generic);
+      reportUnsupported(op, "unsupported scalar cast", liftContext.error);
       return failure();
-    SmallVector<NamedAttribute> attrs{
-        rewriter.getNamedAttr("round_mode",
-                              rewriter.getAttr<hfusion::RoundModeAttr>(*round)),
-        rewriter.getNamedAttr("cast",
-                              rewriter.getAttr<hfusion::TypeFnAttr>(*kind))};
-    for (auto name : {"enable_overflow", "enable_saturate"})
-      if (auto attr = op->getAttr(name))
-        attrs.push_back(rewriter.getNamedAttr(name, attr));
-    if (auto mode =
-            op->getAttrOfType<UnsignedModeAttr>(UnsignedModeAttr::name)) {
-      auto value = hfusion::symbolizeUnsignedMode(
-          stringifyUnsignedMode(mode.getValue()));
-      if (!value)
-        return failure();
-      attrs.push_back(rewriter.getNamedAttr(
-          "unsigned_mode",
-          rewriter.getAttr<hfusion::UnsignedModeAttr>(*value)));
     }
-    auto castOp = rewriter.create<hfusion::CastOp>(op.getLoc(), form->inputs,
-                                                   form->outputs, attrs);
-    auto generic = linalg::generalizeNamedOp(rewriter, castOp);
-    if (failed(generic))
-      return failure();
-    generic->setIndexingMapsAttr(
-        rewriter.getAffineMapArrayAttr(form->indexingMaps));
-    rewriter.replaceOp(op, generic->getResults());
+
+    rewriter.replaceOp(op, generic.getResults());
     return success();
   }
 
@@ -892,9 +892,6 @@ reductionReassociation(int64_t rank, ArrayRef<int64_t> axes) {
   return groups;
 }
 
-constexpr llvm::StringLiteral kScalarizeReductionAttr =
-    "hivm.vectorize.scalarize";
-
 bool hasNativeVectorReduction(ReduceOperation kind) {
   return kind == ReduceOperation::sum || kind == ReduceOperation::min ||
          kind == ReduceOperation::max || kind == ReduceOperation::xori;
@@ -911,29 +908,6 @@ ReduceOperation getValueReductionKind(VReduceOp op) {
   default:
     return op.getArith().getReduceOp();
   }
-}
-
-TypedAttr getReductionIdentity(VReduceOp op, OpBuilder &builder) {
-  auto type = getElementTypeOrSelf(op.getSrc().getType());
-  auto kind = getValueReductionKind(op);
-  if (auto floating = dyn_cast<FloatType>(type)) {
-    if (kind == ReduceOperation::min || kind == ReduceOperation::max)
-      return builder.getFloatAttr(
-          type, APFloat::getInf(floating.getFloatSemantics(),
-                                kind == ReduceOperation::max));
-    return builder.getFloatAttr(type,
-                                kind == ReduceOperation::prod ? 1.0 : 0.0);
-  }
-  auto width = type.getIntOrFloatBitWidth();
-  APInt value(width, kind == ReduceOperation::prod ? 1 : 0);
-  if (kind == ReduceOperation::andi || kind == ReduceOperation::all)
-    value = APInt::getAllOnes(width);
-  else if (kind == ReduceOperation::min)
-    value = op.getUnsignedSrc() ? APInt::getAllOnes(width)
-                                : APInt::getSignedMaxValue(width);
-  else if (kind == ReduceOperation::max && !op.getUnsignedSrc())
-    value = APInt::getSignedMinValue(width);
-  return builder.getIntegerAttr(type, value);
 }
 
 Value createReductionCombiner(VReduceOp op, OpBuilder &builder, Location loc,
@@ -989,7 +963,7 @@ Value createValueReduction(VReduceOp op, OpBuilder &builder,
   Value destination = builder.create<tensor::CollapseShapeOp>(
       loc, op.getDstValue(), reassociation);
   destination = createFilledTensor(builder, loc, destination,
-                                   getReductionIdentity(op, builder));
+                                   cast<TypedAttr>(op.getInit()));
   auto reduction = builder.create<linalg::ReduceOp>(
       loc, ValueRange{op.getSrc()}, ValueRange{destination}, axes,
       [&](OpBuilder &nested, Location nestedLoc, ValueRange arguments) {
@@ -998,7 +972,7 @@ Value createValueReduction(VReduceOp op, OpBuilder &builder,
         nested.create<linalg::YieldOp>(nestedLoc, value);
       });
   if (!hasNativeVectorReduction(getValueReductionKind(op)))
-    reduction->setAttr(kScalarizeReductionAttr, builder.getUnitAttr());
+    reduction->setAttr(hivm::kForceScalarizeReduceAttr, builder.getUnitAttr());
   return reduction.getResult(0);
 }
 

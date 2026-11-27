@@ -3495,7 +3495,8 @@ struct HIVMTypeConvertionOpLowering
           loc, dstVLVectorTy, srcCasted, mask, cstValue(srcOp.getPart()));
     }
     if (!newOp)
-      llvm::report_fatal_error("Unsupported type conversion op.");
+      return srcOp.emitOpError("unsupported AVE conversion from ")
+             << inElemType << " to " << outElemType;
 
     UnrealizedConversionCastOp resultCasted =
         rewriter.create<UnrealizedConversionCastOp>(loc, resType,

@@ -367,3 +367,196 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     return
   }
 }
+
+// -----
+
+// Sub-byte i1/i4 workspace allocations pack at physical bit width and round up
+// to whole bytes: 9xi1 -> 2B, 3xi4 at offset 32 -> 32 + 2 = 34B.
+module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
+  // CHECK: func.func @subbyte_workspace_i1_i4_infer_workspace_shape_function() -> index
+  // CHECK: %[[BYTE_SIZE:.*]] = arith.constant 34 : index
+  // CHECK: return %[[BYTE_SIZE]]
+  func.func @subbyte_workspace_i1_i4(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    memref_ext.alloc_workspace() from %arg0 offset = [%c0] : from memref<?xi8> to memref<9xi1>
+    memref_ext.alloc_workspace() from %arg0 offset = [%c32] : from memref<?xi8> to memref<3xi4>
+    return
+  }
+}
+
+// -----
+
+// Unordered 4-slot offsets on A3 mem-based: max offset (300) + 80 = 380.
+module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
+  // CHECK: func.func @unordered_multi_slot_a3_infer_workspace_shape_function() -> index
+  // CHECK: %[[BYTE_SIZE:.*]] = arith.constant 380 : index
+  // CHECK: return %[[BYTE_SIZE]]
+  func.func @unordered_multi_slot_a3(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    %c0 = arith.constant 0 : index
+    %c100 = arith.constant 100 : index
+    %c200 = arith.constant 200 : index
+    %c300 = arith.constant 300 : index
+    memref_ext.alloc_workspace() from %arg0 offset = [%c200, %c0, %c300, %c100] : from memref<?xi8> to memref<80xi8>
+    return
+  }
+}
+
+// -----
+
+// Unordered 2-slot offsets on A5 reg-based: max offset (64) + 32 = 96.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+  // CHECK: func.func @unordered_double_slot_a5_infer_workspace_shape_function() -> index
+  // CHECK: %[[BYTE_SIZE:.*]] = arith.constant 96 : index
+  // CHECK: return %[[BYTE_SIZE]]
+  func.func @unordered_double_slot_a5(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    memref_ext.alloc_workspace() from %arg0 offset = [%c64, %c0] : from memref<?xi8> to memref<32xi8>
+    return
+  }
+}
+
+// -----
+
+// Multi-level workspace + sub-workspace in the same function: keep existing
+// workspace alloc at offset 0 and append sub-workspace after max(1000, 1000).
+// CHECK-LABEL: func.func @kernel_multilevel_infer_workspace_shape_function() -> index
+// CHECK: %[[BYTE_SIZE:.*]] = arith.constant 1200 : index
+// CHECK: return %[[BYTE_SIZE]]
+// CHECK-LABEL: func.func @kernel_multilevel
+// CHECK-SAME: %[[WS:[a-zA-Z0-9]+]]: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}
+// CHECK: %[[ZERO:.*]] = arith.constant 0 : index
+// CHECK: memref_ext.alloc_workspace() from %[[WS]] offset = [%[[ZERO]]] : from memref<?xi8> to memref<1000xi8>
+// CHECK: %[[BASE:.*]] = arith.constant 1000 : index
+// CHECK: memref_ext.alloc_workspace() from %[[WS]] offset = [%[[BASE]]] : from memref<?xi8> to memref<200xi8>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+  func.func @kernel_multilevel_infer_workspace_shape_function() -> index
+      attributes {hacc.function_kind = #hacc.function_kind<HOST>,
+                  hacc.host_func_type = #hacc.host_func_type<infer_workspace_shape_function>} {
+    %c1000 = arith.constant 1000 : index
+    return %c1000 : index
+  }
+  func.func @kernel_multilevel(
+                %arg0: i64 {hacc.arg_type = #hacc.arg_type<ffts_base_address>},
+                %arg1: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+                %arg2: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sub_workspace>}) {
+    %c0 = arith.constant 0 : index
+    memref_ext.alloc_workspace() from %arg1 offset = [%c0] : from memref<?xi8> to memref<1000xi8>
+    memref_ext.alloc_workspace() from %arg2 offset = [%c0] : from memref<?xi8> to memref<200xi8>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
+  func.func @illegal_empty_offset(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    // expected-error@+1 {{unsupported offset slot count for `AllocWorkspaceOp`}}
+    memref_ext.alloc_workspace() from %arg0 : from memref<?xi8> to memref<64xi8>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
+  func.func @illegal_three_slots(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %c128 = arith.constant 128 : index
+    // expected-error@+1 {{unsupported offset slot count for `AllocWorkspaceOp`}}
+    memref_ext.alloc_workspace() from %arg0 offset = [%c0, %c64, %c128] : from memref<?xi8> to memref<64xi8>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+  func.func @illegal_four_slots_a5(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %c128 = arith.constant 128 : index
+    %c192 = arith.constant 192 : index
+    // expected-error@+1 {{unsupported offset slot count for `AllocWorkspaceOp`}}
+    memref_ext.alloc_workspace() from %arg0 offset = [%c0, %c64, %c128, %c192] : from memref<?xi8> to memref<64xi8>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
+  func.func @illegal_negative_offset(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    %c_neg = arith.constant -16 : index
+    // expected-error@+1 {{invalid workspace offset or workspace size overflow}}
+    memref_ext.alloc_workspace() from %arg0 offset = [%c_neg] : from memref<?xi8> to memref<64xi8>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
+  // CHECK-LABEL: func.func @strided_workspace_infer_workspace_shape_function
+  // CHECK: arith.constant 124 : index
+  func.func @strided_workspace(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}) {
+    %c0 = arith.constant 0 : index
+    memref_ext.alloc_workspace() from %arg0 offset = [%c0] : from memref<?xi8> to memref<16xf32, strided<[2]>>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+  // expected-error@+1 {{missing workspace argument when accumulating sub-workspace}}
+  func.func @sub_workspace_missing_workspace_arg(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sub_workspace>}) {
+    %c0 = arith.constant 0 : index
+    memref_ext.alloc_workspace() from %arg0 offset = [%c0] : from memref<?xi8> to memref<64xi8>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+  func.func @sub_workspace_non_alloc_user(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+                %arg1: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sub_workspace>}) {
+    %c0 = arith.constant 0 : index
+    memref_ext.alloc_workspace() from %arg1 offset = [%c0] : from memref<?xi8> to memref<64xi8>
+    // expected-error@+1 {{Workspace argument is not used by AllocWorkspaceOp}}
+    %v = memref.load %arg1[%c0] : memref<?xi8>
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+  func.func @sub_workspace_overflow_infer_workspace_shape_function() -> index
+      attributes {hacc.function_kind = #hacc.function_kind<HOST>,
+                  hacc.host_func_type = #hacc.host_func_type<infer_workspace_shape_function>} {
+    %cmax = arith.constant 9223372036854775800 : index
+    return %cmax : index
+  }
+  // expected-error@+1 {{accumulated workspace size overflow}}
+  func.func @sub_workspace_overflow(
+                %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+                %arg1: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sub_workspace>}) {
+    %c0 = arith.constant 0 : index
+    memref_ext.alloc_workspace() from %arg1 offset = [%c0] : from memref<?xi8> to memref<64xi8>
+    return
+  }
+}

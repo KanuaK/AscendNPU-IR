@@ -1,3 +1,4 @@
+// RUN: bishengir-opt %s --hivm-merge-vf="merge-level=1 closed-device-module=true" --split-input-file | FileCheck %s
 // RUN: bishengir-opt %s --hfusion-merge-vf="merge-level=1" --split-input-file | FileCheck %s
 // RUN: bishengir-opt %s --hfusion-merge-vf="merge-level=2" --split-input-file | FileCheck %s
 

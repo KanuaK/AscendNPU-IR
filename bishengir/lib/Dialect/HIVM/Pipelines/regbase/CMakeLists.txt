@@ -1,5 +1,4 @@
 add_bishengir_dialect_library(BiShengIRHIVMRegbasePipelines
-  KernelKindPasses.cpp
   HIVMRegbasePipelines.cpp
 
   ADDITIONAL_HEADER_DIRS
@@ -12,8 +11,11 @@ add_bishengir_dialect_library(BiShengIRHIVMRegbasePipelines
   BiShengIRArithToAffine
   BiShengIRArithTransforms
   BiShengIRBufferizationTransforms
-  BiShengIRHFusionTransforms
+  BiShengIRDevicePipelineCommon
+  BiShengIRHIVMPipelines
   BiShengIRHIVMTransforms
+  BiShengIRVectorFunction
+  BiShengIRDeviceSynchronization
   BiShengIRHIVMToStandard
   BiShengIRMemRefExtLowering
   BiShengIRMemRefTransforms

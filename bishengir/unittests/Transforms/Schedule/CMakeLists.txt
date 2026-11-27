@@ -1,0 +1,5 @@
+add_bishengir_unittest(BiShengIRScheduleTests
+  SmsSchedulerTest.cpp
+)
+
+target_link_libraries(BiShengIRScheduleTests PRIVATE BiShengIRModuloSchedule)

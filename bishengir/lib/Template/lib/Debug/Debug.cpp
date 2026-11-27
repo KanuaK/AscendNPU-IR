@@ -365,6 +365,15 @@ assert_nd_core(__gm__ char *prefix, const int64_t len,
 } // namespace
 
 extern "C" {
+// Print the adapter's message verbatim even when the call has no values.
+[aicore] CCE_PRINT_CC __attribute__((always_inline)) void
+CCE_DEBUG_NAME(_mlir_ciface_print_prefix)(__gm__ char *prefix, int64_t length) {
+  pipe_barrier(PIPE_ALL);
+  for (int64_t i = 0; i < length; ++i)
+    cce::printf("%c", prefix[i]);
+  cce::printf("\n");
+}
+
 // register __gm__ versions for both cube core and vector core
 
 REGISTER_PRINT_SCALAR(int8_t, gm)

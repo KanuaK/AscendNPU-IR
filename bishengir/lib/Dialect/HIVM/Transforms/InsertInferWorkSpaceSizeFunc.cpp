@@ -21,6 +21,10 @@
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Target/ABI/KernelWorkspace.h"
+#include "bishengir/Target/ABI/Workspace.h"
+#include "bishengir/Transforms/Memory/StoragePlan.h"
+#include "llvm/ADT/MapVector.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -48,11 +52,13 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <cassert>
+#include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <utility>
 
@@ -70,53 +76,53 @@ namespace {
 SmallVector<Operation *> collectAllocWorkspaceOp(func::FuncOp funcOp) {
   SmallVector<Operation *> candidate;
   funcOp.walk([&](bishengir::memref_ext::AllocWorkspaceOp op) {
-    candidate.push_back(op);
+    if (op->getParentOfType<func::FuncOp>() == funcOp)
+      candidate.push_back(op);
   });
 
   return candidate;
 }
 
-/// Calculate total workspace bytes from AllocWorkspaceOps.
-/// Mem-based (A3): offset size may be 1, 2, or 4 (multi-buffer).
-/// Reg-based (A5): offset size may be 1 or 2 only.
+/// A rotated buffer occupies the highest slot end in the common byte arena.
 FailureOr<int64_t>
-calculateWorkspaceByte(ArrayRef<Operation *> allocWorkspaceOps,
+workspaceAllocationEnd(bishengir::memref_ext::AllocWorkspaceOp allocWorkspaceOp,
                        bool isMemBasedArch) {
-  constexpr int64_t byteWidth = 8;
-  int64_t endLength = 0;
-  for (Operation *op : allocWorkspaceOps) {
-    auto allocWorkspaceOp =
-        dyn_cast_or_null<bishengir::memref_ext::AllocWorkspaceOp>(op);
-    if (!allocWorkspaceOp)
-      return op->emitOpError("illegal op when calculate workspace size");
+  Operation *op = allocWorkspaceOp.getOperation();
+  size_t offsetSize = allocWorkspaceOp.getOffset().size();
+  bool validOffsetSize =
+      offsetSize > 0 &&
+      (offsetSize <= 2 || (isMemBasedArch && offsetSize == 4));
+  if (!validOffsetSize)
+    return op->emitOpError(
+        "unsupported offset slot count for `AllocWorkspaceOp`");
 
-    size_t offsetSize = allocWorkspaceOp.getOffset().size();
-    [[maybe_unused]] bool validOffsetSize =
-        !allocWorkspaceOp.getOffset().empty() &&
-        (offsetSize <= 2 || (isMemBasedArch && offsetSize == 4));
-    assert(validOffsetSize &&
-           "Offset could only be either single or double when infer size"
-           " (or size 4 on mem-based arch)");
-    std::optional<SmallVector<int64_t>> offsets = getConstantIntValues(
-        SmallVector<OpFoldResult>{allocWorkspaceOp.getOffset()});
-    if (!offsets.has_value())
-      return op->emitOpError("just support `AllocWorkspaceOp` with "
-                             "static offset");
+  std::optional<SmallVector<int64_t>> offsets = getConstantIntValues(
+      SmallVector<OpFoldResult>{allocWorkspaceOp.getOffset()});
+  if (!offsets.has_value())
+    return op->emitOpError("just support `AllocWorkspaceOp` with "
+                           "static offset");
 
-    MemRefType curType = allocWorkspaceOp.getType();
-    if (!curType.hasStaticShape())
-      return op->emitOpError("just support `AllocWorkspaceOp` with static "
-                             "shape result");
+  MemRefType curType = allocWorkspaceOp.getType();
+  if (!curType.hasStaticShape())
+    return op->emitOpError("just support `AllocWorkspaceOp` with static "
+                           "shape result");
+  if (!curType.getElementType().isIntOrFloat())
+    return op->emitOpError("just support `AllocWorkspaceOp` with integer or "
+                           "floating-point element type");
 
-    int64_t curLength =
-        static_cast<int64_t>(curType.getElementTypeBitWidth() / byteWidth) *
-        curType.getNumElements();
+  auto elements = bishengir::memory::getStaticStorageElements(curType);
+  if (failed(elements))
+    return op->emitOpError("cannot determine static workspace layout extent");
+  auto curLength = bishengir::memory::getContiguousStorageBytes(
+      {*elements}, curType.getElementTypeBitWidth());
+  if (failed(curLength))
+    return op->emitOpError("failed to compute static workspace byte size");
 
-    assert((*offsets).back() >= (*offsets).front());
-    endLength = std::max(endLength, curLength + (*offsets).back());
-  }
-
-  return endLength;
+  auto curEnd = bishengir::abi::getWorkspaceAllocationEnd(*offsets, *curLength);
+  if (failed(curEnd))
+    return op->emitOpError(
+        "invalid workspace offset or workspace size overflow");
+  return *curEnd;
 }
 
 func::FuncOp insertInferWorkspaceSizeFuncImpl(func::FuncOp funcOp,
@@ -141,101 +147,146 @@ func::FuncOp insertInferWorkspaceSizeFuncImpl(func::FuncOp funcOp,
   return func;
 }
 
-/// Reg-based (A5): strip `_mix_aic` / `_mix_aiv` for split mix kernels so AIC
-/// and AIV share one host callback name.
-static std::string getWorkspaceShapeFuncName(func::FuncOp funcOp) {
-  auto funcName = funcOp.getSymName();
-  if (funcOp->hasAttr(hivm::TPartOfMixAttr::name)) {
-    auto funcCoreType = funcOp
-                            ->getAttrOfType<hivm::TFuncCoreTypeAttr>(
-                                hivm::TFuncCoreTypeAttr::name)
-                            .getFuncCoreType();
-    if (funcCoreType == hivm::TFuncCoreType::AIC) {
-      [[maybe_unused]] auto consumeResult = funcName.consume_back("_mix_aic");
-      assert(consumeResult && "Incorrect suffix of AIC kernel");
-    } else if (funcCoreType == hivm::TFuncCoreType::AIV) {
-      [[maybe_unused]] auto consumeResult = funcName.consume_back("_mix_aiv");
-      assert(consumeResult && "Incorrect suffix of AIV kernel");
+using WorkspaceAlloc = bishengir::memref_ext::AllocWorkspaceOp;
+
+struct KernelWorkspace {
+  func::FuncOp function;
+  BlockArgument workspace;
+  SmallVector<WorkspaceAlloc, 2> privateAllocs;
+  int64_t directEnd = 0;
+  int64_t privateEnd = 0;
+  int64_t privateBase = 0;
+};
+
+struct WorkspaceCallback {
+  StringAttr name;
+  func::FuncOp firstKernel;
+  func::FuncOp existing;
+  int64_t size = 0;
+  // Distinct launch entries sharing a callback are alternative implementations.
+  // The split halves within an entry can execute concurrently.
+  std::map<std::string, SmallVector<KernelWorkspace, 2>> entries;
+};
+
+static FailureOr<KernelWorkspace> collectWorkspace(func::FuncOp function,
+                                                   ArrayRef<Operation *> allocs,
+                                                   bool memBased,
+                                                   bool regBased) {
+  KernelWorkspace result;
+  result.function = function;
+  std::optional<BlockArgument> subWorkspace;
+  if (regBased)
+    subWorkspace = hacc::utils::getBlockArgument(
+        function, hacc::KernelArgType::kSubWorkspace);
+  if (subWorkspace) {
+    auto workspace = hacc::utils::getBlockArgument(
+        function, hacc::KernelArgType::kWorkspace);
+    if (!workspace)
+      return function.emitOpError(
+          "missing workspace argument when accumulating sub-workspace");
+    result.workspace = *workspace;
+    for (Operation *user : subWorkspace->getUsers()) {
+      auto alloc = dyn_cast<WorkspaceAlloc>(user);
+      if (!alloc || alloc.getWorkspaceArg() != *subWorkspace)
+        return user->emitOpError(
+            "Workspace argument is not used by AllocWorkspaceOp");
+    }
+  }
+
+  for (Operation *op : allocs) {
+    auto alloc = cast<WorkspaceAlloc>(op);
+    auto end = workspaceAllocationEnd(alloc, memBased);
+    if (failed(end))
+      return failure();
+    if (subWorkspace && alloc.getWorkspaceArg() == *subWorkspace) {
+      result.privateAllocs.push_back(alloc);
+      result.privateEnd = std::max(result.privateEnd, *end);
     } else {
-      llvm::report_fatal_error(
-          "FuncCoreType must be either AIC or AIV for Splitted kernel");
+      result.directEnd = std::max(result.directEnd, *end);
     }
   }
-  return hacc::constructHostFunctionName(
-      funcName.str(), hacc::HostFuncType::kInferWorkspaceShapeFunction);
+  return result;
 }
 
-// ToDo: This function is just enable in triton compilation, and there may be
-// conflicts with `HoistTensorEmptyPass`
-void insertInferWorkspaceSizeFunc(func::FuncOp funcOp, int64_t workspaceByte,
-                                  bool isRegBasedArch) {
-  std::string callbackFuncName =
-      isRegBasedArch ? getWorkspaceShapeFuncName(funcOp)
-                     : hacc::constructHostFunctionName(
-                           funcOp.getSymName().str(),
-                           hacc::HostFuncType::kInferWorkspaceShapeFunction);
-  func::FuncOp callbackFunc =
-      insertInferWorkspaceSizeFuncImpl(funcOp, workspaceByte, callbackFuncName);
-
-  hacc::utils::setHost(callbackFunc);
-  hacc::utils::setHostFuncType(
-      callbackFunc, hacc::HostFuncType::kInferWorkspaceShapeFunction);
-}
-
-/// Reg-based (A5): accumulate sub-workspace into the shared host callback,
-/// shift sub-workspace offsets by the existing workspace size, and rebind
-/// AllocWorkspaceOps from sub_workspace to workspace.
-static LogicalResult modifyInferWorkspaceSizeFunc(func::FuncOp funcOp,
-                                                  BlockArgument subWorkspaceArg,
-                                                  int64_t workspaceByte) {
-  IRRewriter rewriter(funcOp.getContext());
-  auto callbackFuncName =
-      rewriter.getStringAttr(getWorkspaceShapeFuncName(funcOp));
-  auto callbackFunc = llvm::dyn_cast_or_null<func::FuncOp>(
-      SymbolTable::lookupNearestSymbolFrom(funcOp, callbackFuncName));
-  if (!callbackFunc) {
-    callbackFunc =
-        insertInferWorkspaceSizeFuncImpl(funcOp, 0, callbackFuncName);
-    hacc::utils::setHost(callbackFunc);
-    hacc::utils::setHostFuncType(
-        callbackFunc, hacc::HostFuncType::kInferWorkspaceShapeFunction);
+static LogicalResult planWorkspace(WorkspaceCallback &group) {
+  int64_t existingSize = 0;
+  if (Operation *symbol =
+          SymbolTable::lookupNearestSymbolFrom(group.firstKernel, group.name)) {
+    group.existing = dyn_cast<func::FuncOp>(symbol);
+    if (!group.existing)
+      return symbol->emitOpError(
+          "WorkspaceShapeFunction symbol is not a func.func");
+    auto bytes =
+        bishengir::abi::getStaticWorkspaceCallbackBytes(group.existing);
+    if (!bytes)
+      return group.existing.emitOpError(
+          "WorkspaceShapeFunction does not have static shape; expected a Host "
+          "() -> index callback returning a nonnegative constant");
+    existingSize = *bytes;
   }
-
-  auto returnOp =
-      cast<func::ReturnOp>(callbackFunc.getBody().front().getTerminator());
-  auto origWorkspaceOp =
-      returnOp.getOperands()[0].getDefiningOp<arith::ConstantIndexOp>();
-  if (!origWorkspaceOp)
-    return callbackFunc->emitOpError()
-           << "WorkspaceShapeFunction does not have static shape";
-  auto origWorkspaceByte = origWorkspaceOp.value();
-  rewriter.setInsertionPoint(origWorkspaceOp);
-  rewriter.replaceOpWithNewOp<arith::ConstantIndexOp>(
-      origWorkspaceOp, origWorkspaceByte + workspaceByte);
-  auto workspaceArg =
-      hacc::utils::getBlockArgument(funcOp, hacc::KernelArgType::kWorkspace)
-          .value();
-
-  // Add offset to all Sub-Workspace
-  rewriter.setInsertionPointToStart(&funcOp.getBody().front());
-  origWorkspaceOp = rewriter.create<arith::ConstantIndexOp>(
-      workspaceArg.getLoc(), origWorkspaceByte);
-  for (auto *op : subWorkspaceArg.getUsers()) {
-    auto allocWorkspaceOp =
-        dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(op);
-    if (!allocWorkspaceOp)
-      return op->emitOpError()
-             << "Workspace argument is not used by AllocWorkspaceOp";
-    rewriter.setInsertionPoint(op);
-    for (auto &offset : allocWorkspaceOp.getOffsetMutable()) {
-      auto offsetVal = offset.get();
-      offsetVal = rewriter.createOrFold<arith::AddIOp>(
-          offsetVal.getLoc(), origWorkspaceOp, offsetVal);
-      rewriter.modifyOpInPlace(op, [&]() { offset.set(offsetVal); });
+  group.size = existingSize;
+  for (auto &[entry, kernels] : group.entries) {
+    int64_t cursor = existingSize;
+    for (const KernelWorkspace &kernel : kernels)
+      cursor = std::max(cursor, kernel.directEnd);
+    llvm::sort(kernels,
+               [](const KernelWorkspace &lhs, const KernelWorkspace &rhs) {
+                 return SymbolTable::getSymbolName(lhs.function).getValue() <
+                        SymbolTable::getSymbolName(rhs.function).getValue();
+               });
+    for (KernelWorkspace &kernel : kernels) {
+      kernel.privateBase = cursor;
+      auto end = llvm::checkedAdd(cursor, kernel.privateEnd);
+      if (!end)
+        return kernel.function.emitOpError(
+            "accumulated workspace size overflow");
+      for (auto alloc : kernel.privateAllocs) {
+        for (Value value : alloc.getOffset()) {
+          auto offset = getConstantIntValue(value);
+          if (!offset || !llvm::checkedAdd(cursor, *offset))
+            return alloc.emitOpError("shifted sub-workspace offset overflow");
+        }
+      }
+      cursor = *end;
     }
+    group.size = std::max(group.size, cursor);
   }
-  rewriter.replaceAllUsesWith(subWorkspaceArg, workspaceArg);
   return success();
+}
+
+static void publishWorkspace(WorkspaceCallback &group) {
+  if (!group.existing) {
+    auto callback = insertInferWorkspaceSizeFuncImpl(
+        group.firstKernel, group.size, group.name.getValue());
+    hacc::utils::setHost(callback);
+    hacc::utils::setHostFuncType(
+        callback, hacc::HostFuncType::kInferWorkspaceShapeFunction);
+  } else {
+    auto ret =
+        cast<func::ReturnOp>(group.existing.getBody().front().getTerminator());
+    auto oldSize = ret.getOperand(0).getDefiningOp<arith::ConstantIndexOp>();
+    if (oldSize.value() != group.size) {
+      OpBuilder builder(ret);
+      ret.setOperand(
+          0, builder.create<arith::ConstantIndexOp>(ret.getLoc(), group.size));
+      if (oldSize->use_empty())
+        oldSize.erase();
+    }
+  }
+  for (auto &[entry, kernels] : group.entries) {
+    for (KernelWorkspace &kernel : kernels) {
+      for (auto alloc : kernel.privateAllocs) {
+        OpBuilder builder(alloc);
+        SmallVector<Value> offsets;
+        for (Value value : alloc.getOffset())
+          offsets.push_back(builder.create<arith::ConstantIndexOp>(
+              value.getLoc(),
+              kernel.privateBase + *getConstantIntValue(value)));
+        alloc.getOffsetMutable().assign(offsets);
+        alloc.getWorkspaceArgMutable().assign(kernel.workspace);
+      }
+    }
+  }
 }
 
 } // anonymous namespace
@@ -250,42 +301,39 @@ public:
 };
 
 void InsertInferWorkSpaceSizeFuncPass::runOnOperation() {
-  ModuleOp moduleOp = getOperation();
-  const bool isMemBased = hacc::utils::isMemBasedArch(moduleOp);
-  const bool isRegBased = hacc::utils::isRegBasedArch(moduleOp);
-
-  WalkResult walkResult = moduleOp->walk([&](func::FuncOp funcOp) {
-    SmallVector<Operation *> allocWorkspaceOps =
-        collectAllocWorkspaceOp(funcOp);
-    if (allocWorkspaceOps.empty())
+  ModuleOp module = getOperation();
+  llvm::MapVector<std::pair<Operation *, StringAttr>, WorkspaceCallback> groups;
+  auto status = module.walk([&](func::FuncOp function) {
+    auto scope = function->getParentOfType<ModuleOp>();
+    bool memBased = hacc::utils::isMemBasedArch(scope);
+    bool regBased = hacc::utils::isRegBasedArch(scope);
+    auto allocs = collectAllocWorkspaceOp(function);
+    if (allocs.empty())
       return WalkResult::advance();
-
-    // 1. After plan-workspace, here calculate total workspace size
-    auto workspaceByte = calculateWorkspaceByte(allocWorkspaceOps, isMemBased);
-    if (failed(workspaceByte))
+    auto owner = bishengir::abi::getWorkspaceOwner(function, regBased);
+    if (failed(owner))
       return WalkResult::interrupt();
-
-    if (isRegBased) {
-      // A5 / reg-based: support mix-kernel naming and sub-workspace merge.
-      auto subWorkspaceArg = hacc::utils::getBlockArgument(
-          funcOp, hacc::KernelArgType::kSubWorkspace);
-      if (subWorkspaceArg) {
-        if (failed(modifyInferWorkspaceSizeFunc(funcOp, *subWorkspaceArg,
-                                                *workspaceByte)))
-          return WalkResult::interrupt();
-      } else {
-        insertInferWorkspaceSizeFunc(funcOp, *workspaceByte,
-                                     /*isRegBasedArch=*/true);
-      }
-    } else {
-      // A3 / mem-based: insert a host callback that returns workspace size.
-      insertInferWorkspaceSizeFunc(funcOp, *workspaceByte,
-                                   /*isRegBasedArch=*/false);
+    auto kernel = collectWorkspace(function, allocs, memBased, regBased);
+    if (failed(kernel))
+      return WalkResult::interrupt();
+    auto name = StringAttr::get(
+        module.getContext(),
+        bishengir::abi::getWorkspaceCallbackName(function, *owner));
+    auto &group = groups[{scope.getOperation(), name}];
+    if (!group.firstKernel) {
+      group.firstKernel = function;
+      group.name = name;
     }
+    group.entries[owner->str()].push_back(std::move(*kernel));
     return WalkResult::advance();
   });
-  if (walkResult.wasInterrupted())
+  if (status.wasInterrupted())
     return signalPassFailure();
+  for (auto &item : groups)
+    if (failed(planWorkspace(item.second)))
+      return signalPassFailure();
+  for (auto &item : groups)
+    publishWorkspace(item.second);
 }
 
 std::unique_ptr<Pass> mlir::hivm::createInsertInferWorkSpaceSizeFuncPass() {

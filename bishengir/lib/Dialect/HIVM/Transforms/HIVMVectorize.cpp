@@ -18,7 +18,6 @@
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/Arith/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/Interfaces/VectorizableOpInterface.h"
 #include "bishengir/Dialect/HIVM/TransformOps/Partition.h"
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeResult.h"
@@ -31,6 +30,7 @@
 #include "bishengir/Dialect/Vector/Transforms/Passes.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Linalg/TransformOps/DialectExtension.h"
 #include "mlir/Dialect/Linalg/Transforms/TilingInterfaceImpl.h"
@@ -269,7 +269,9 @@ struct HIVMVectorizePass
 
   void getDependentDialects(DialectRegistry &registry) const override {
     HIVMVectorizeBase::getDependentDialects(registry);
-    registry.insert<mlir::hfusion::HFusionDialect, mlir::hivmave::AVEDialect,
+    registry.insert<mlir::annotation::AnnotationDialect,
+                    mlir::bufferization::BufferizationDialect,
+                    mlir::func::FuncDialect, mlir::hivmave::AVEDialect,
                     mlir::LLVM::LLVMDialect>();
     mlir::hivm::registerVectorizeTransformDialectExtension(registry);
     mlir::linalg::registerTransformDialectExtension(registry);

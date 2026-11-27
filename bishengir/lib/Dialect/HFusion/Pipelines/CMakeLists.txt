@@ -7,6 +7,7 @@ add_bishengir_dialect_library(BiShengIRHFusionPipelines
   LINK_LIBS PUBLIC
   BiShengIRHACCUtils
   BiShengIRTensorTransforms
+  BiShengIRGraphTransforms
   MLIRBufferizationTransforms
   MLIRFuncTransforms
   BiShengIRHFusionTransforms

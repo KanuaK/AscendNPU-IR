@@ -158,3 +158,53 @@ module {
     return
   }
 }
+
+// -----
+
+// Positive-stride sibling subviews whose last actual accessed coordinates
+// ((size - 1) * stride + offset) are disjoint must not introduce a barrier.
+// Here cols {0, 4} (last = 4) and cols {5, 9} are disjoint even though
+// size * stride + offset = 8 > 5.
+module {
+  // CHECK-LABEL: func.func @disjoint_strided_subviews
+  // DISABLED-LABEL: func.func @disjoint_strided_subviews
+  func.func @disjoint_strided_subviews(
+      %arg0: memref<32x2xf32, #hivm.address_space<gm>>,
+      %arg1: memref<32x2xf32, #hivm.address_space<gm>>) {
+    %c0_i64 = arith.constant 0 : i64
+    %ub = hivm.hir.pointer_cast(%c0_i64) : memref<32x512xf32, #hivm.address_space<ub>>
+    %first = memref.subview %ub[0, 0] [32, 2] [1, 4] : memref<32x512xf32, #hivm.address_space<ub>> to memref<32x2xf32, strided<[512, 4]>, #hivm.address_space<ub>>
+    %second = memref.subview %ub[0, 5] [32, 2] [1, 4] : memref<32x512xf32, #hivm.address_space<ub>> to memref<32x2xf32, strided<[512, 4], offset: 5>, #hivm.address_space<ub>>
+    // CHECK: hivm.hir.load
+    // DISABLED: hivm.hir.load
+    hivm.hir.load ins(%arg0 : memref<32x2xf32, #hivm.address_space<gm>>) outs(%first : memref<32x2xf32, strided<[512, 4]>, #hivm.address_space<ub>>)
+    // CHECK-NOT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+    // DISABLED: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+    // CHECK: hivm.hir.load
+    // DISABLED: hivm.hir.load
+    hivm.hir.load ins(%arg1 : memref<32x2xf32, #hivm.address_space<gm>>) outs(%second : memref<32x2xf32, strided<[512, 4], offset: 5>, #hivm.address_space<ub>>)
+    return
+  }
+}
+
+// -----
+
+// Interleaved strided subviews with overlapping bounding intervals ([0, 4] and
+// [1, 5]) conservatively keep the barrier.
+module {
+  // CHECK-LABEL: func.func @interleaved_strided_subviews_conservative
+  func.func @interleaved_strided_subviews_conservative(
+      %arg0: memref<32x3xf32, #hivm.address_space<gm>>,
+      %arg1: memref<32x3xf32, #hivm.address_space<gm>>) {
+    %c0_i64 = arith.constant 0 : i64
+    %ub = hivm.hir.pointer_cast(%c0_i64) : memref<32x512xf32, #hivm.address_space<ub>>
+    %first = memref.subview %ub[0, 0] [32, 3] [1, 2] : memref<32x512xf32, #hivm.address_space<ub>> to memref<32x3xf32, strided<[512, 2]>, #hivm.address_space<ub>>
+    %second = memref.subview %ub[0, 1] [32, 3] [1, 2] : memref<32x512xf32, #hivm.address_space<ub>> to memref<32x3xf32, strided<[512, 2], offset: 1>, #hivm.address_space<ub>>
+    // CHECK: hivm.hir.load
+    hivm.hir.load ins(%arg0 : memref<32x3xf32, #hivm.address_space<gm>>) outs(%first : memref<32x3xf32, strided<[512, 2]>, #hivm.address_space<ub>>)
+    // CHECK: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+    // CHECK: hivm.hir.load
+    hivm.hir.load ins(%arg1 : memref<32x3xf32, #hivm.address_space<gm>>) outs(%second : memref<32x3xf32, strided<[512, 2], offset: 1>, #hivm.address_space<ub>>)
+    return
+  }
+}

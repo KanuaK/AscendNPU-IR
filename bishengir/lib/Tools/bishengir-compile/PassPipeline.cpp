@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/PassPipeline.h"
+#include "bishengir/Compiler/InputPipeline.h"
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Dialect/HACC/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
@@ -90,7 +91,12 @@ void buildBiShengHIRPipeline(OpPassManager &pm,
   if (config.getEnableHfusionCompile()) {
     auto options = std::make_unique<hfusion::HFusionPipelineOptions>();
     setupHFusionPipelineOptions(*options, config);
-    hfusion::buildHFusionPipelines(pm, *options);
+    bishengir::compiler::addInputPipeline(
+        pm,
+        config.getEnableTritonKernelCompile() && config.getEnableHIVMCompile(),
+        [&](OpPassManager &input) {
+          hfusion::buildHFusionPipelines(input, *options);
+        });
   }
 
   if (config.getEnableHIVMCompile()) {

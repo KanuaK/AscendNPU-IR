@@ -23,8 +23,10 @@
 #ifndef BISHENGIR_INITALLPASSES_H
 #define BISHENGIR_INITALLPASSES_H
 
+#include "bishengir/Compiler/InputPipeline.h"
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Conversion/Passes.h"
+#include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Conversion/TritonAscendGPUToLLVM/Passes.h"
 #include "bishengir/Dialect/Analysis/VFFusion/Passes.h"
 #include "bishengir/Dialect/Annotation/Transforms/Passes.h"
@@ -52,6 +54,7 @@
 #include "bishengir/Tools/bishengir-compile/PassPipeline.h"
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipeline.h"
 #include "bishengir/Transforms/Passes.h"
+#include "bishengir/Transforms/Vector/VectorFunction.h"
 
 #if MLIR_ENABLE_EXECUTION_ENGINE
 #include "bishengir/ExecutionEngine/Passes.h"
@@ -83,6 +86,14 @@ inline void registerAllPasses() {
   bishengir::bufferization::registerBiShengIRBufferizationPasses();
   mlir::hfusion::registerHFusionPasses();
   mlir::hivm::registerHIVMPasses();
+  mlir::registerPass([] { return bishengir::createStandardToHIVMPass(); });
+  mlir::registerPass(
+      [] { return bishengir::compiler::createImportStandardKernelPass(); });
+  mlir::registerPass([] {
+    return bishengir::vector::createSimplifyVectorFunctionArgumentsPass();
+  });
+  mlir::registerPass(
+      [] { return bishengir::vector::createMergeVectorFunctionsPass(); });
   mlir::hivmave::registerAVEPasses();
   mlir::memref::registerBiShengIRMemRefPasses();
   mlir::tensor::registerBiShengIRTensorPasses();

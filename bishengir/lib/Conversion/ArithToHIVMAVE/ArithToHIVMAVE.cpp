@@ -7,10 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/ArithToHIVMAVE/ArithToHIVMAVE.h"
-#include "bishengir/Conversion/HFusionToHIVM/Utils.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/HIVMAVE/IR/HIVMAVE.h"
 #include "bishengir/Dialect/HIVMAVE/Utils/Utils.h"
@@ -18,6 +17,7 @@
 #include "bishengir/Dialect/MathExt/IR/MathExt.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Builders.h"
@@ -186,11 +186,14 @@ struct ArithMulExtendOpPattern : public OpConversionPattern<ArithMulExtendOp> {
   }
 };
 
-struct RoundOpPattern : public OpConversionPattern<math::RoundOp> {
-  using OpConversionPattern<math::RoundOp>::OpConversionPattern;
+template <typename MathRoundOp, hivm::RoundMode DefaultRoundMode>
+struct RoundOpPattern : public OpConversionPattern<MathRoundOp> {
+  using OpConversionPattern<MathRoundOp>::OpConversionPattern;
+  using MathRoundOpAdaptor =
+      typename OpConversionPattern<MathRoundOp>::OpAdaptor;
 
   LogicalResult
-  matchAndRewrite(math::RoundOp op, math::RoundOpAdaptor adaptor,
+  matchAndRewrite(MathRoundOp op, MathRoundOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
     auto resType = op.getResult().getType();
@@ -201,24 +204,20 @@ struct RoundOpPattern : public OpConversionPattern<math::RoundOp> {
       return failure();
     }
 
+    auto parsedRound = hivm::resolveNumericRoundMode(op.getOperation());
+    if (failed(parsedRound))
+      return rewriter.notifyMatchFailure(op,
+                                         "unsupported round_mode attribute");
+    hivm::RoundMode hvRndMode = parsedRound->value_or(DefaultRoundMode);
+    if (hvRndMode == hivm::RoundMode::TRUNCWITHOVERFLOW ||
+        hvRndMode == hivm::RoundMode::ODD) {
+      return op.emitOpError("unsupported vector rounding mode");
+    }
+
     Value mask =
         hivmave::findReuseableMaskOrCreateOne(op, resVecType, rewriter);
-
-    hfusion::RoundModeAttr roundingAttr =
-        op->template getAttrOfType<hfusion::RoundModeAttr>("round_mode");
-    if (!roundingAttr)
-      roundingAttr = hfusion::RoundModeAttr::get(op->getContext(),
-                                                 hfusion::RoundMode::ROUND);
-    hivm::RoundMode hvRndMode =
-        hfusion_conversion_utils::mapRoundModeHFusionToHiVM(
-            roundingAttr.getValue());
     hivm::RoundModeAttr rnd =
         hivm::RoundModeAttr::get(op->getContext(), hvRndMode);
-
-    if (roundingAttr.getValue() == hfusion::RoundMode::TRUNCWITHOVERFLOW ||
-        roundingAttr.getValue() == hfusion::RoundMode::ODD) {
-      llvm::report_fatal_error("Cannot support rounding mode");
-    }
 
     hivmave::VFVtrcOp res =
         rewriter.create<hivmave::VFVtrcOp>(loc, resVecType, src, rnd, mask);
@@ -262,403 +261,459 @@ static Operation *createSignedWrapTruncToI8(ConversionPatternRewriter &rewriter,
 }
 
 template <typename OpToBeConverted>
-struct VFTypeConvertionPattern : public OpConversionPattern<OpToBeConverted> {
-  using OpConversionPattern<OpToBeConverted>::OpConversionPattern;
+static FailureOr<Value>
+lowerVectorCast(Operation *op, Value in, VectorType outVecType,
+                ConversionPatternRewriter &rewriter, Value mask = {}) {
+  Location loc = op->getLoc();
+  auto inVecType = cast<VectorType>(in.getType());
+  Type inElemType = inVecType.getElementType();
+  Type outElemType = outVecType.getElementType();
+  // When convert data type, the bit width of mask should be consistent with
+  // the data type of the larger. For example, if convert i32 to i8, the bit
+  // width of mask should be 4, if convert i8 to i32, the bit width of mask
+  // should also be 4.
+  Value adjustedMask =
+      mask ? mask
+           : hivmave::findReuseableMaskOrCreateOne(op, outVecType, rewriter);
 
-  using VFTypeConversionOpAdaptor =
-      typename OpConversionPattern<OpToBeConverted>::OpAdaptor;
+  // TODO: set these dynamically
+  VCVT_PartTypeAttr part =
+      VCVT_PartTypeAttr::get(rewriter.getContext(), VCVT_PartType::PART_EVEN);
+  VCVT_PPTypeAttr pp =
+      VCVT_PPTypeAttr::get(rewriter.getContext(), VCVT_PPType::PP0);
 
-  LogicalResult
-  matchAndRewrite(OpToBeConverted op, VFTypeConversionOpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    Value in = op.getIn();
-    Value out = op.getOut();
-    Type inType = in.getType();
-    Type outType = out.getType();
-    if (!(isa<VectorType>(inType) && isa<VectorType>(outType)))
-      return failure();
-    VectorType inVecType = cast<VectorType>(inType);
-    VectorType outVecType = cast<VectorType>(outType);
-    Type inElemType = inVecType.getElementType();
-    Type outElemType = outVecType.getElementType();
-    // When convert data type, the bit width of mask should be consistent with
-    // the data type of the larger. For example, if convert i32 to i8, the bit
-    // width of mask should be 4, if convert i8 to i32, the bit width of mask
-    // should also be 4.
-    Value adjustedMask =
-        hivmave::findReuseableMaskOrCreateOne(op, outVecType, rewriter);
+  // When SPR.CTRL[60]=1'b0 (previously init in InitEntryKernel), set `sat` to
+  // false for non-saturation mode for `VCVTFI`, `VCVTII` and `VCVTFF` from
+  // wider dynamic range to narrower dynamic range.
+  // For `VCVTFF` with fdst == f32, e.g. VCVTFF.f162f32, and VTRC.f32 of
+  // `VTRC`, only non-saturation mode is supported, with all these attributes
+  // neglected.
+  BoolAttr sat = rewriter.getBoolAttr(hivm::getNumericEnableSaturate(op));
 
-    // TODO: set these dynamically
-    VCVT_PartTypeAttr part =
-        VCVT_PartTypeAttr::get(rewriter.getContext(), VCVT_PartType::PART_EVEN);
-    VCVT_PPTypeAttr pp =
-        VCVT_PPTypeAttr::get(rewriter.getContext(), VCVT_PPType::PP0);
+  auto parsedRound = hivm::resolveNumericRoundMode(op);
+  if (failed(parsedRound))
+    return failure();
+  constexpr bool convertsToInteger =
+      std::is_same_v<OpToBeConverted, arith::FPToSIOp> ||
+      std::is_same_v<OpToBeConverted, arith::FPToUIOp>;
+  hivm::RoundMode hvRndMode = parsedRound->value_or(
+      convertsToInteger ? hivm::RoundMode::TRUNC : hivm::RoundMode::RINT);
+  hivm::RoundModeAttr rnd =
+      hivm::RoundModeAttr::get(op->getContext(), hvRndMode);
 
-    // When SPR.CTRL[60]=1'b0 (previously init in InitEntryKernel), set `sat` to
-    // false for non-saturation mode for `VCVTFI`, `VCVTII` and `VCVTFF` from
-    // wider dynamic range to narrower dynamic range.
-    // For `VCVTFF` with fdst == f32, e.g. VCVTFF.f162f32, and VTRC.f32 of
-    // `VTRC`, only non-saturation mode is supported, with all these attributes
-    // neglected.
-    BoolAttr sat = rewriter.getBoolAttr(false);
+  auto parsedUnsigned = hivm::resolveNumericUnsignedMode(op);
+  if (failed(parsedUnsigned))
+    return failure();
+  hivm::UnsignedMode hvUniMode =
+      parsedUnsigned->value_or(hivm::UnsignedMode::SI2SI);
+  hivm::UnsignedModeAttr uni =
+      hivm::UnsignedModeAttr::get(op->getContext(), hvUniMode);
 
-    // Check enable_saturate
-    if (auto enableSaturate =
-            op->template getAttrOfType<mlir::BoolAttr>("enable_saturate")) {
-      sat = enableSaturate;
-    }
+  Operation *newOp;
+  if constexpr (std::is_same_v<OpToBeConverted, arith::ExtUIOp>) {
+    if (inElemType.isSignlessInteger(8) && outElemType.isSignlessInteger(32))
+      newOp = rewriter.create<VFExtUIOp>(loc, outVecType, in, adjustedMask,
+                                         nullptr, pp);
+    else if (outElemType.isSignlessInteger(64) &&
+             (inElemType.isSignlessInteger(1) ||
+              inElemType.isSignlessInteger(8) ||
+              inElemType.isSignlessInteger(16))) {
+      auto newElemType = rewriter.getIntegerType(32);
+      auto newOutVecType = VectorType::get(outVecType.getShape(), newElemType);
+      // i8/i16/bool -> i64
+      Value maskForI32 =
+          hivmave::findReuseableMaskOrCreateOne(op, newOutVecType, rewriter);
+      auto i32Op = inElemType.isSignlessInteger(8)
+                       ? rewriter.create<VFExtUIOp>(loc, newOutVecType, in,
+                                                    maskForI32, nullptr, pp)
+                       : rewriter.create<VFExtUIOp>(loc, newOutVecType, in,
+                                                    maskForI32, part, nullptr);
+      // i32 -> i64
+      Value maskForI64 =
+          hivmave::findReuseableMaskOrCreateOne(i32Op, outVecType, rewriter);
+      newOp = rewriter.create<VFExtUIOp>(loc, outVecType, i32Op.getResult(),
+                                         maskForI64, part, nullptr);
+    } else
+      newOp = rewriter.create<VFExtUIOp>(loc, outVecType, in, adjustedMask,
+                                         part, nullptr);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::ExtSIOp>) {
+    if (inElemType.isSignlessInteger(8) && outElemType.isSignlessInteger(32))
+      newOp = rewriter.create<VFExtSIOp>(loc, outVecType, in, adjustedMask,
+                                         nullptr, pp);
 
-    hfusion::RoundMode roundingMode;
-    hfusion::RoundModeAttr roundingAttr =
-        op->template getAttrOfType<hfusion::RoundModeAttr>("round_mode");
-    if (!roundingAttr)
-      roundingMode = hfusion::RoundMode::ROUND;
-    else
-      roundingMode = roundingAttr.getValue();
-
-    hivm::RoundMode hvRndMode =
-        hfusion_conversion_utils::mapRoundModeHFusionToHiVM(roundingMode);
-    hivm::RoundModeAttr rnd =
-        hivm::RoundModeAttr::get(op->getContext(), hvRndMode);
-
-    hfusion::UnsignedMode unsignedMode;
-    hfusion::UnsignedModeAttr unsignedAttr =
-        op->template getAttrOfType<hfusion::UnsignedModeAttr>("unsigned_mode");
-    if (!unsignedAttr)
-      unsignedMode = hfusion::UnsignedMode::SI2SI;
-    else
-      unsignedMode = unsignedAttr.getValue();
-
-    hivm::UnsignedMode hvUniMode =
-        hfusion_conversion_utils::mapUnsignedModeHFusionToHiVM(unsignedMode);
-    hivm::UnsignedModeAttr uni =
-        hivm::UnsignedModeAttr::get(op->getContext(), hvUniMode);
-
-    Operation *newOp;
-    if constexpr (std::is_same_v<OpToBeConverted, arith::ExtUIOp>) {
-      if (inElemType.isSignlessInteger(8) && outElemType.isSignlessInteger(32))
-        newOp = rewriter.create<VFExtUIOp>(loc, outVecType, in, adjustedMask,
-                                           nullptr, pp);
-      else if (outElemType.isSignlessInteger(64) &&
-               (inElemType.isSignlessInteger(1) ||
-                inElemType.isSignlessInteger(8) ||
-                inElemType.isSignlessInteger(16))) {
-        auto newElemType = rewriter.getIntegerType(32);
-        auto newOutVecType =
-            VectorType::get(outVecType.getShape(), newElemType);
-        // i8/i16/bool -> i64
-        Value maskForI32 =
-            hivmave::findReuseableMaskOrCreateOne(op, newOutVecType, rewriter);
-        auto i32Op =
-            inElemType.isSignlessInteger(8)
-                ? rewriter.create<VFExtUIOp>(loc, newOutVecType, in, maskForI32,
-                                             nullptr, pp)
-                : rewriter.create<VFExtUIOp>(loc, newOutVecType, in, maskForI32,
-                                             part, nullptr);
-        // i32 -> i64
-        Value maskForI64 =
-            hivmave::findReuseableMaskOrCreateOne(i32Op, outVecType, rewriter);
-        newOp = rewriter.create<VFExtUIOp>(loc, outVecType, i32Op.getResult(),
-                                           maskForI64, part, nullptr);
-      } else
-        newOp = rewriter.create<VFExtUIOp>(loc, outVecType, in, adjustedMask,
-                                           part, nullptr);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::ExtSIOp>) {
-      if (inElemType.isSignlessInteger(8) && outElemType.isSignlessInteger(32))
-        newOp = rewriter.create<VFExtSIOp>(loc, outVecType, in, adjustedMask,
-                                           nullptr, pp);
-
-      // In the initial pass, the transition to i32 is added, but both the
-      // PreVectorizationFusion and Canonicalizer passes optimize this process.
-      // Therefore, the final choice is to add the i32 transition in the
-      // HIVM-level pass ConvertArithToHIVMAVE.
-      else if ((inElemType.isSignlessInteger(1) &&
-                outElemType.isSignlessInteger(64)) ||
-               (inElemType.isSignlessInteger(8) &&
-                outElemType.isSignlessInteger(64)) ||
-               (inElemType.isSignlessInteger(16) &&
-                outElemType.isSignlessInteger(64))) {
-        auto newElemType = rewriter.getIntegerType(32);
-        auto newOutVecType =
-            VectorType::get(outVecType.getShape(), newElemType);
-        // i8/i16/bool -> i64
-        Value maskForI32 =
-            hivmave::findReuseableMaskOrCreateOne(op, newOutVecType, rewriter);
-        auto i32Op =
-            inElemType.isSignlessInteger(8)
-                ? rewriter.create<VFExtSIOp>(loc, newOutVecType, in, maskForI32,
-                                             nullptr, pp)
-                : rewriter.create<VFExtSIOp>(loc, newOutVecType, in, maskForI32,
-                                             part, nullptr);
-        // i32 -> i64
-        Value maskForI64 =
-            hivmave::findReuseableMaskOrCreateOne(i32Op, outVecType, rewriter);
-        newOp = rewriter.create<VFExtSIOp>(loc, outVecType, i32Op.getResult(),
-                                           maskForI64, part, nullptr);
-      } else
-        newOp = rewriter.create<VFExtSIOp>(loc, outVecType, in, adjustedMask,
-                                           part, nullptr);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::ExtFOp>) {
-      // mode is optional; default Merging.
-      newOp = rewriter.create<VFExtFOp>(loc, outVecType, in, adjustedMask, part,
-                                        nullptr);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::TruncIOp>) {
-      const bool isI32ToI8 =
-          inElemType.isSignlessInteger(32) && outElemType.isSignlessInteger(8);
-      const bool isI64ToI16 =
-          inElemType.isSignlessInteger(64) && outElemType.isSignlessInteger(16);
-      const bool isI64ToI8 =
-          inElemType.isSignlessInteger(64) && outElemType.isSignlessInteger(8);
-      if (isI32ToI8) {
-        hivm::UnsignedModeAttr u2uAttr = hivm::UnsignedModeAttr::get(
-            op->getContext(), hivm::UnsignedMode::UI2UI);
-        hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
-            op->getContext(), hivm::UnsignedMode::SI2UI);
-        const bool saturate = sat.getValue();
-        const bool signedI8Dest =
-            isSignedI8DestMode(hvUniMode, unsignedAttr != nullptr);
-        // Wrap truncation keeps the low 8 bits for signed and unsigned
-        // destinations alike. Direct s322u8/u322u8 saturates outside
-        // [0, 255] even with the sat flag cleared, so mask 0xFF first in
-        // every destination mode.
-        if (!saturate) {
-          newOp =
-              createSignedWrapTruncToI8(rewriter, loc, in, adjustedMask,
-                                        outVecType, sat, nullptr, pp, s2uAttr);
-        } else if (signedI8Dest) {
-          auto f16VecType =
-              VectorType::get(inVecType.getShape(), rewriter.getF16Type());
-          Value maskF16 =
-              hivmave::findReuseableMaskOrCreateOne(op, f16VecType, rewriter);
-          if (hvUniMode == hivm::UnsignedMode::UI2SI) {
-            // No u322s8. VFUIntToFp is u8->f16 only; VFSIntToFp would treat
-            // bits as signed, so values >= 2^31 (e.g. 3e9) saturate to -128
-            // instead of 127. Saturate u32->u8, then u8->f16->s8.
-            auto u8Op = rewriter.create<VFTruncIOp>(
-                loc, outVecType, in, adjustedMask, sat, nullptr, pp, u2uAttr);
-            auto f16Op = rewriter.create<VFUIntToFpOp>(
-                loc, f16VecType, u8Op.getResult(), maskF16, nullptr, part);
-            newOp = rewriter.create<VFFpToSIntOp>(
-                loc, outVecType, f16Op.getResult(), maskF16, rnd, sat, part);
-          } else {
-            // No s322s8: saturate SI2SI through f32/f16, which keep sign.
-            auto f32VecType =
-                VectorType::get(inVecType.getShape(), rewriter.getF32Type());
-            Value maskF32 =
-                hivmave::findReuseableMaskOrCreateOne(op, f32VecType, rewriter);
-            auto f32Op = rewriter.create<VFSIntToFpOp>(loc, f32VecType, in,
-                                                       maskF32, rnd, nullptr);
-            // mode is optional; default Merging.
-            auto f16Op =
-                rewriter.create<VFTruncFOp>(loc, f16VecType, f32Op.getResult(),
-                                            maskF32, rnd, sat, part, nullptr);
-            newOp = rewriter.create<VFFpToSIntOp>(
-                loc, outVecType, f16Op.getResult(), maskF16, rnd, sat, part);
-          }
-        } else if (hvUniMode == hivm::UnsignedMode::SI2UI) {
-          newOp = rewriter.create<VFTruncIOp>(loc, outVecType, in, adjustedMask,
-                                              sat, nullptr, pp, s2uAttr);
-        } else if (hvUniMode == hivm::UnsignedMode::UI2UI) {
-          newOp = rewriter.create<VFTruncIOp>(loc, outVecType, in, adjustedMask,
-                                              sat, nullptr, pp, u2uAttr);
-        } else {
-          newOp = rewriter.create<VFTruncIOp>(loc, outVecType, in, adjustedMask,
-                                              sat, nullptr, pp, nullptr);
-        }
-      } else if (isI64ToI8 || isI64ToI16) {
-        if (sat.getValue()) {
-          hivm::UnsignedModeAttr u2uAttr = hivm::UnsignedModeAttr::get(
-              op->getContext(), hivm::UnsignedMode::UI2UI);
-          hivm::UnsignedModeAttr u2sAttr = hivm::UnsignedModeAttr::get(
-              op->getContext(), hivm::UnsignedMode::UI2SI);
-          hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
-              op->getContext(), hivm::UnsignedMode::SI2UI);
-          auto newElemType = rewriter.getIntegerType(32);
-          auto newOutVecType =
-              VectorType::get(outVecType.getShape(), newElemType);
-          Value maskForU32 = hivmave::findReuseableMaskOrCreateOne(
-              op, newOutVecType, rewriter);
-          if (isI64ToI16) {
-            if (hvUniMode == hivm::UnsignedMode::SI2UI) {
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, s2uAttr);
-              newOp = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat, part,
-                  nullptr, u2uAttr);
-            } else if (hvUniMode == hivm::UnsignedMode::UI2SI) {
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, u2uAttr);
-              newOp = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat, part,
-                  nullptr, u2sAttr);
-            } else if (hvUniMode == hivm::UnsignedMode::UI2UI) {
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, u2uAttr);
-              newOp = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat, part,
-                  nullptr, u2uAttr);
-            } else {
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, s2uAttr);
-              newOp = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat, part,
-                  nullptr, u2sAttr);
-            }
-          } else {
-            if (hvUniMode == hivm::UnsignedMode::SI2UI) {
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, s2uAttr);
-              newOp = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat,
-                  nullptr, pp, u2uAttr);
-            } else if (hvUniMode == hivm::UnsignedMode::UI2SI) {
-              // vcvt instr donot support int to int8,
-              // use u64->u32->u8->f16->s8 to transfer in saturation mode.
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, u2uAttr);
-              auto u8Op = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat,
-                  nullptr, pp, u2uAttr);
-              auto f16ElemType = rewriter.getF16Type();
-              auto f16OutVecType =
-                  VectorType::get(outVecType.getShape(), f16ElemType);
-              Value maskForF16 = hivmave::findReuseableMaskOrCreateOne(
-                  op, f16OutVecType, rewriter);
-              auto f16Op = rewriter.create<VFUIntToFpOp>(
-                  loc, f16OutVecType, u8Op.getResult(), adjustedMask, nullptr,
-                  part);
-              newOp = rewriter.create<VFFpToSIntOp>(
-                  loc, outVecType, f16Op.getResult(), adjustedMask, rnd, sat,
-                  part);
-            } else if (hvUniMode == hivm::UnsignedMode::UI2UI) {
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, u2uAttr);
-              newOp = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat,
-                  nullptr, pp, u2uAttr);
-            } else {
-              auto u32Op = rewriter.create<VFTruncIOp>(loc, newOutVecType, in,
-                                                       maskForU32, sat, part,
-                                                       nullptr, s2uAttr);
-              auto u8Op = rewriter.create<VFTruncIOp>(
-                  loc, outVecType, u32Op.getResult(), adjustedMask, sat,
-                  nullptr, pp, u2uAttr);
-              auto f16ElemType = rewriter.getF16Type();
-              auto f16OutVecType =
-                  VectorType::get(outVecType.getShape(), f16ElemType);
-              Value maskForF16 = hivmave::findReuseableMaskOrCreateOne(
-                  op, f16OutVecType, rewriter);
-              auto f16Op = rewriter.create<VFUIntToFpOp>(
-                  loc, f16OutVecType, u8Op.getResult(), adjustedMask, nullptr,
-                  part);
-              newOp = rewriter.create<VFFpToSIntOp>(
-                  loc, outVecType, f16Op.getResult(), adjustedMask, rnd, sat,
-                  part);
-            }
-          }
-        } else {
-          auto newElemType = rewriter.getIntegerType(32);
-          auto newOutVecType =
-              VectorType::get(outVecType.getShape(), newElemType);
-          // i64 -> i32
-          Value maskForI32 = hivmave::findReuseableMaskOrCreateOne(
-              op, newOutVecType, rewriter);
-          auto i32Op = rewriter.create<VFTruncIOp>(
-              loc, newOutVecType, in, maskForI32, sat, part, nullptr, nullptr);
-          hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
-              op->getContext(), hivm::UnsignedMode::SI2UI);
-          // i32 -> i8/i16. Wrap truncation to i8 needs the 0xFF mask for
-          // every destination mode; direct s322u8/u322u8 saturates even with
-          // the sat flag cleared.
-          if (outElemType.isSignlessInteger(8)) {
-            newOp = createSignedWrapTruncToI8(rewriter, loc, i32Op.getResult(),
-                                              adjustedMask, outVecType, sat,
-                                              nullptr, pp, s2uAttr);
-          } else {
-            newOp = outElemType.isSignlessInteger(8)
-                        ? rewriter.create<VFTruncIOp>(
-                              loc, outVecType, i32Op.getResult(), adjustedMask,
-                              sat, nullptr, pp, nullptr)
-                        : rewriter.create<VFTruncIOp>(
-                              loc, outVecType, i32Op.getResult(), adjustedMask,
-                              sat, part, nullptr, nullptr);
-          }
-        }
-      } else if (inElemType.isSignlessInteger(16) &&
-                 outElemType.isSignlessInteger(8) && !sat.getValue()) {
-        // Wrap truncation to i8 keeps the low 8 bits for signed and
-        // unsigned destinations alike; direct s162u8/u162u8 saturates.
-        hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
-            op->getContext(), hivm::UnsignedMode::SI2UI);
+    // In the initial pass, the transition to i32 is added, but both the
+    // PreVectorizationFusion and Canonicalizer passes optimize this process.
+    // Therefore, the final choice is to add the i32 transition in the
+    // HIVM-level pass ConvertArithToHIVMAVE.
+    else if ((inElemType.isSignlessInteger(1) &&
+              outElemType.isSignlessInteger(64)) ||
+             (inElemType.isSignlessInteger(8) &&
+              outElemType.isSignlessInteger(64)) ||
+             (inElemType.isSignlessInteger(16) &&
+              outElemType.isSignlessInteger(64))) {
+      auto newElemType = rewriter.getIntegerType(32);
+      auto newOutVecType = VectorType::get(outVecType.getShape(), newElemType);
+      // i8/i16/bool -> i64
+      Value maskForI32 =
+          hivmave::findReuseableMaskOrCreateOne(op, newOutVecType, rewriter);
+      auto i32Op = inElemType.isSignlessInteger(8)
+                       ? rewriter.create<VFExtSIOp>(loc, newOutVecType, in,
+                                                    maskForI32, nullptr, pp)
+                       : rewriter.create<VFExtSIOp>(loc, newOutVecType, in,
+                                                    maskForI32, part, nullptr);
+      // i32 -> i64
+      Value maskForI64 =
+          hivmave::findReuseableMaskOrCreateOne(i32Op, outVecType, rewriter);
+      newOp = rewriter.create<VFExtSIOp>(loc, outVecType, i32Op.getResult(),
+                                         maskForI64, part, nullptr);
+    } else
+      newOp = rewriter.create<VFExtSIOp>(loc, outVecType, in, adjustedMask,
+                                         part, nullptr);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::ExtFOp>) {
+    // mode is optional; default Merging.
+    newOp = rewriter.create<VFExtFOp>(loc, outVecType, in, adjustedMask, part,
+                                      nullptr);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::TruncIOp>) {
+    const bool isI32ToI8 =
+        inElemType.isSignlessInteger(32) && outElemType.isSignlessInteger(8);
+    const bool isI64ToI16 =
+        inElemType.isSignlessInteger(64) && outElemType.isSignlessInteger(16);
+    const bool isI64ToI8 =
+        inElemType.isSignlessInteger(64) && outElemType.isSignlessInteger(8);
+    if (isI32ToI8) {
+      hivm::UnsignedModeAttr u2uAttr = hivm::UnsignedModeAttr::get(
+          op->getContext(), hivm::UnsignedMode::UI2UI);
+      hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
+          op->getContext(), hivm::UnsignedMode::SI2UI);
+      const bool saturate = sat.getValue();
+      const bool signedI8Dest =
+          isSignedI8DestMode(hvUniMode, parsedUnsigned->has_value());
+      // Wrap truncation keeps the low 8 bits for signed and unsigned
+      // destinations alike. Direct s322u8/u322u8 saturates outside
+      // [0, 255] even with the sat flag cleared, so mask 0xFF first in
+      // every destination mode.
+      if (!saturate) {
         newOp =
             createSignedWrapTruncToI8(rewriter, loc, in, adjustedMask,
-                                      outVecType, sat, part, nullptr, s2uAttr);
-      } else
+                                      outVecType, sat, nullptr, pp, s2uAttr);
+      } else if (signedI8Dest) {
+        auto f16VecType =
+            VectorType::get(inVecType.getShape(), rewriter.getF16Type());
+        Value maskF16 =
+            hivmave::findReuseableMaskOrCreateOne(op, f16VecType, rewriter);
+        if (hvUniMode == hivm::UnsignedMode::UI2SI) {
+          // No u322s8. VFUIntToFp is u8->f16 only; VFSIntToFp would treat
+          // bits as signed, so values >= 2^31 (e.g. 3e9) saturate to -128
+          // instead of 127. Saturate u32->u8, then u8->f16->s8.
+          auto u8Op = rewriter.create<VFTruncIOp>(
+              loc, outVecType, in, adjustedMask, sat, nullptr, pp, u2uAttr);
+          auto f16Op = rewriter.create<VFUIntToFpOp>(
+              loc, f16VecType, u8Op.getResult(), maskF16, nullptr, part);
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, f16Op.getResult(), maskF16, rnd, sat, part);
+        } else {
+          // No s322s8: saturate SI2SI through f32/f16, which keep sign.
+          auto f32VecType =
+              VectorType::get(inVecType.getShape(), rewriter.getF32Type());
+          Value maskF32 =
+              hivmave::findReuseableMaskOrCreateOne(op, f32VecType, rewriter);
+          auto f32Op = rewriter.create<VFSIntToFpOp>(loc, f32VecType, in,
+                                                     maskF32, rnd, nullptr);
+          // mode is optional; default Merging.
+          auto f16Op =
+              rewriter.create<VFTruncFOp>(loc, f16VecType, f32Op.getResult(),
+                                          maskF32, rnd, sat, part, nullptr);
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, f16Op.getResult(), maskF16, rnd, sat, part);
+        }
+      } else if (hvUniMode == hivm::UnsignedMode::SI2UI) {
         newOp = rewriter.create<VFTruncIOp>(loc, outVecType, in, adjustedMask,
-                                            sat, part, nullptr, uni);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::TruncFOp>) {
-      // mode is optional; default Merging.
-      newOp = rewriter.create<VFTruncFOp>(loc, outVecType, in, adjustedMask,
-                                          rnd, sat, part, nullptr);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::SIToFPOp>) {
-      if (inElemType.isSignlessInteger(64))
-        newOp = rewriter.create<VFSIntToFpOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, part);
-      else if (inElemType.getIntOrFloatBitWidth() ==
-               outElemType.getIntOrFloatBitWidth())
-        newOp = rewriter.create<VFSIntToFpOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, nullptr);
-      else
-        newOp = rewriter.create<VFSIntToFpOp>(loc, outVecType, in, adjustedMask,
-                                              nullptr, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::UIToFPOp>) {
-      if (inElemType.isSignlessInteger(8) && outElemType.isF16())
-        newOp = rewriter.create<VFUIntToFpOp>(loc, outVecType, in, adjustedMask,
-                                              nullptr, part);
-      else if (inElemType.isSignlessInteger(16)) {
+                                            sat, nullptr, pp, s2uAttr);
+      } else if (hvUniMode == hivm::UnsignedMode::UI2UI) {
+        newOp = rewriter.create<VFTruncIOp>(loc, outVecType, in, adjustedMask,
+                                            sat, nullptr, pp, u2uAttr);
+      } else {
+        newOp = rewriter.create<VFTruncIOp>(loc, outVecType, in, adjustedMask,
+                                            sat, nullptr, pp, nullptr);
+      }
+    } else if (isI64ToI8 || isI64ToI16) {
+      if (sat.getValue()) {
+        hivm::UnsignedModeAttr u2uAttr = hivm::UnsignedModeAttr::get(
+            op->getContext(), hivm::UnsignedMode::UI2UI);
+        hivm::UnsignedModeAttr u2sAttr = hivm::UnsignedModeAttr::get(
+            op->getContext(), hivm::UnsignedMode::UI2SI);
+        hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
+            op->getContext(), hivm::UnsignedMode::SI2UI);
         auto newElemType = rewriter.getIntegerType(32);
         auto newOutVecType =
             VectorType::get(outVecType.getShape(), newElemType);
-        // u16 -> i32
+        Value maskForU32 =
+            hivmave::findReuseableMaskOrCreateOne(op, newOutVecType, rewriter);
+        if (isI64ToI16) {
+          if (hvUniMode == hivm::UnsignedMode::SI2UI) {
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, s2uAttr);
+            newOp = rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                u32Op.getResult(), adjustedMask,
+                                                sat, part, nullptr, u2uAttr);
+          } else if (hvUniMode == hivm::UnsignedMode::UI2SI) {
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, u2uAttr);
+            newOp = rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                u32Op.getResult(), adjustedMask,
+                                                sat, part, nullptr, u2sAttr);
+          } else if (hvUniMode == hivm::UnsignedMode::UI2UI) {
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, u2uAttr);
+            newOp = rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                u32Op.getResult(), adjustedMask,
+                                                sat, part, nullptr, u2uAttr);
+          } else {
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, s2uAttr);
+            newOp = rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                u32Op.getResult(), adjustedMask,
+                                                sat, part, nullptr, u2sAttr);
+          }
+        } else {
+          if (hvUniMode == hivm::UnsignedMode::SI2UI) {
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, s2uAttr);
+            newOp = rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                u32Op.getResult(), adjustedMask,
+                                                sat, nullptr, pp, u2uAttr);
+          } else if (hvUniMode == hivm::UnsignedMode::UI2SI) {
+            // vcvt instr donot support int to int8,
+            // use u64->u32->u8->f16->s8 to transfer in saturation mode.
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, u2uAttr);
+            auto u8Op = rewriter.create<VFTruncIOp>(
+                loc, outVecType, u32Op.getResult(), adjustedMask, sat, nullptr,
+                pp, u2uAttr);
+            auto f16ElemType = rewriter.getF16Type();
+            auto f16OutVecType =
+                VectorType::get(outVecType.getShape(), f16ElemType);
+            Value maskForF16 = hivmave::findReuseableMaskOrCreateOne(
+                op, f16OutVecType, rewriter);
+            auto f16Op = rewriter.create<VFUIntToFpOp>(
+                loc, f16OutVecType, u8Op.getResult(), adjustedMask, nullptr,
+                part);
+            newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType,
+                                                  f16Op.getResult(),
+                                                  adjustedMask, rnd, sat, part);
+          } else if (hvUniMode == hivm::UnsignedMode::UI2UI) {
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, u2uAttr);
+            newOp = rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                u32Op.getResult(), adjustedMask,
+                                                sat, nullptr, pp, u2uAttr);
+          } else {
+            auto u32Op =
+                rewriter.create<VFTruncIOp>(loc, newOutVecType, in, maskForU32,
+                                            sat, part, nullptr, s2uAttr);
+            auto u8Op = rewriter.create<VFTruncIOp>(
+                loc, outVecType, u32Op.getResult(), adjustedMask, sat, nullptr,
+                pp, u2uAttr);
+            auto f16ElemType = rewriter.getF16Type();
+            auto f16OutVecType =
+                VectorType::get(outVecType.getShape(), f16ElemType);
+            Value maskForF16 = hivmave::findReuseableMaskOrCreateOne(
+                op, f16OutVecType, rewriter);
+            auto f16Op = rewriter.create<VFUIntToFpOp>(
+                loc, f16OutVecType, u8Op.getResult(), adjustedMask, nullptr,
+                part);
+            newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType,
+                                                  f16Op.getResult(),
+                                                  adjustedMask, rnd, sat, part);
+          }
+        }
+      } else {
+        auto newElemType = rewriter.getIntegerType(32);
+        auto newOutVecType =
+            VectorType::get(outVecType.getShape(), newElemType);
+        // i64 -> i32
         Value maskForI32 =
             hivmave::findReuseableMaskOrCreateOne(op, newOutVecType, rewriter);
-        auto i32Op = rewriter.create<VFExtUIOp>(loc, newOutVecType, in,
-                                                maskForI32, part, nullptr);
-        // i32 -> f32
-        Value maskForf32 =
-            hivmave::findReuseableMaskOrCreateOne(i32Op, outVecType, rewriter);
-        newOp = rewriter.create<VFSIntToFpOp>(
-            loc, outVecType, i32Op.getResult(), maskForf32, rnd, nullptr);
-      } else
-        newOp = rewriter.create<VFUIntToFpOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
-      if (inElemType.isF16() && outElemType.isSignlessInteger(32))
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, nullptr, part);
-      else if (inElemType.getIntOrFloatBitWidth() ==
-               outElemType.getIntOrFloatBitWidth())
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, rewriter.getBoolAttr(true),
-                                              nullptr);
-      else
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, sat, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
-      newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
-                                            rnd, sat, part);
+        auto i32Op = rewriter.create<VFTruncIOp>(
+            loc, newOutVecType, in, maskForI32, sat, part, nullptr, nullptr);
+        hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
+            op->getContext(), hivm::UnsignedMode::SI2UI);
+        // i32 -> i8/i16. Wrap truncation to i8 needs the 0xFF mask for
+        // every destination mode; direct s322u8/u322u8 saturates even with
+        // the sat flag cleared.
+        if (outElemType.isSignlessInteger(8)) {
+          newOp = createSignedWrapTruncToI8(rewriter, loc, i32Op.getResult(),
+                                            adjustedMask, outVecType, sat,
+                                            nullptr, pp, s2uAttr);
+        } else {
+          newOp =
+              outElemType.isSignlessInteger(8)
+                  ? rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                i32Op.getResult(), adjustedMask,
+                                                sat, nullptr, pp, nullptr)
+                  : rewriter.create<VFTruncIOp>(loc, outVecType,
+                                                i32Op.getResult(), adjustedMask,
+                                                sat, part, nullptr, nullptr);
+        }
+      }
+    } else if (inElemType.isSignlessInteger(16) &&
+               outElemType.isSignlessInteger(8) && !sat.getValue()) {
+      // Wrap truncation to i8 keeps the low 8 bits for signed and
+      // unsigned destinations alike; direct s162u8/u162u8 saturates.
+      hivm::UnsignedModeAttr s2uAttr = hivm::UnsignedModeAttr::get(
+          op->getContext(), hivm::UnsignedMode::SI2UI);
+      newOp =
+          createSignedWrapTruncToI8(rewriter, loc, in, adjustedMask, outVecType,
+                                    sat, part, nullptr, s2uAttr);
     } else
-      return failure();
+      newOp = rewriter.create<VFTruncIOp>(loc, outVecType, in, adjustedMask,
+                                          sat, part, nullptr, uni);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::TruncFOp>) {
+    // mode is optional; default Merging.
+    newOp = rewriter.create<VFTruncFOp>(loc, outVecType, in, adjustedMask, rnd,
+                                        sat, part, nullptr);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::SIToFPOp>) {
+    if (inElemType.isSignlessInteger(64))
+      newOp = rewriter.create<VFSIntToFpOp>(loc, outVecType, in, adjustedMask,
+                                            rnd, part);
+    else if (inElemType.getIntOrFloatBitWidth() ==
+             outElemType.getIntOrFloatBitWidth())
+      newOp = rewriter.create<VFSIntToFpOp>(loc, outVecType, in, adjustedMask,
+                                            rnd, nullptr);
+    else
+      newOp = rewriter.create<VFSIntToFpOp>(loc, outVecType, in, adjustedMask,
+                                            nullptr, part);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::UIToFPOp>) {
+    if (inElemType.isSignlessInteger(8) && outElemType.isF16())
+      newOp = rewriter.create<VFUIntToFpOp>(loc, outVecType, in, adjustedMask,
+                                            nullptr, part);
+    else if (inElemType.isSignlessInteger(16)) {
+      auto newElemType = rewriter.getIntegerType(32);
+      auto newOutVecType = VectorType::get(outVecType.getShape(), newElemType);
+      // u16 -> i32
+      Value maskForI32 =
+          hivmave::findReuseableMaskOrCreateOne(op, newOutVecType, rewriter);
+      auto i32Op = rewriter.create<VFExtUIOp>(loc, newOutVecType, in,
+                                              maskForI32, part, nullptr);
+      // i32 -> f32
+      Value maskForf32 =
+          hivmave::findReuseableMaskOrCreateOne(i32Op, outVecType, rewriter);
+      newOp = rewriter.create<VFSIntToFpOp>(loc, outVecType, i32Op.getResult(),
+                                            maskForf32, rnd, nullptr);
+    } else
+      newOp = rewriter.create<VFUIntToFpOp>(loc, outVecType, in, adjustedMask,
+                                            rnd, part);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
+    if (inElemType.isF16() && outElemType.isSignlessInteger(32))
+      newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
+                                            rnd, nullptr, part);
+    else if (inElemType.getIntOrFloatBitWidth() ==
+             outElemType.getIntOrFloatBitWidth())
+      newOp = rewriter.create<VFFpToSIntOp>(
+          loc, outVecType, in, adjustedMask, rnd,
+          isa<hivm::DeviceCastOp>(op) ? sat : rewriter.getBoolAttr(true),
+          nullptr);
+    else
+      newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
+                                            rnd, sat, part);
+  } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
+    newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
+                                          rnd, sat, part);
+  } else
+    return failure();
 
-    rewriter.replaceOp(op, newOp);
+  return newOp->getResult(0);
+}
+
+template <typename OpToBeConverted>
+struct VFTypeConvertionPattern : public OpConversionPattern<OpToBeConverted> {
+  using OpConversionPattern<OpToBeConverted>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(OpToBeConverted op, typename OpToBeConverted::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto dst = dyn_cast<VectorType>(op.getOut().getType());
+    if (!dst || !isa<VectorType>(adaptor.getIn().getType()))
+      return failure();
+    auto value =
+        lowerVectorCast<OpToBeConverted>(op, adaptor.getIn(), dst, rewriter);
+    if (failed(value))
+      return failure();
+    rewriter.replaceOp(op, *value);
+    return success();
+  }
+};
+
+struct DeviceCastToAVE : OpConversionPattern<hivm::DeviceCastOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(hivm::DeviceCastOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value in = adaptor.getIn();
+    Type src = getElementTypeOrSelf(in.getType());
+    Type dst = getElementTypeOrSelf(op.getOut().getType());
+    if (isa<TensorType>(in.getType()))
+      return rewriter.notifyMatchFailure(
+          op, "expected a vectorized or scalar device cast");
+    bool scalar = !isa<VectorType>(in.getType());
+    VectorType target;
+    Value laneZero, mask;
+    if (scalar) {
+      // VCVT operates on a physical vector register. Only lane zero is
+      // observed, so the other input lanes can stay undefined.
+      auto validWidth = [](Type t) {
+        unsigned width = t.getIntOrFloatBitWidth();
+        return width == 8 || width == 16 || width == 32 || width == 64;
+      };
+      if (!validWidth(src) || !validWidth(dst))
+        return rewriter.notifyMatchFailure(
+            op, "unsupported AVE register element width");
+      Location loc = op.getLoc();
+      auto srcReg = hivm_regbaseintrins::createVLVectorType(src);
+      target = hivm_regbaseintrins::createVLVectorType(dst);
+      laneZero =
+          rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI32Type(), 0);
+      Value undef = rewriter.create<LLVM::UndefOp>(loc, srcReg);
+      in = rewriter.create<LLVM::InsertElementOp>(loc, srcReg, undef, in,
+                                                  laneZero);
+      // The widest predicate element is 32 bits. Doubleword conversion
+      // uses the word predicate in the register-based ISA.
+      unsigned width = std::min(32u, std::max(src.getIntOrFloatBitWidth(),
+                                              dst.getIntOrFloatBitWidth()));
+      auto maskLanes =
+          VectorType::get({util::VL_BITS / width}, rewriter.getI1Type());
+      mask = rewriter.create<hivmave::VFPgeOp>(loc, maskLanes,
+                                               hivmave::PgePattern::ALL);
+    } else {
+      target = cast<VectorType>(op.getOut().getType());
+    }
+    bool useUnsigned = op.getCast() == hivm::TypeFn::cast_unsigned;
+    FailureOr<Value> result = failure();
+    if (isa<FloatType>(src) && isa<FloatType>(dst))
+      result = lowerVectorCast<arith::TruncFOp>(op, in, target, rewriter, mask);
+    else if (isa<FloatType>(src))
+      result = useUnsigned ? lowerVectorCast<arith::FPToUIOp>(op, in, target,
+                                                              rewriter, mask)
+                           : lowerVectorCast<arith::FPToSIOp>(op, in, target,
+                                                              rewriter, mask);
+    else
+      result = useUnsigned ? lowerVectorCast<arith::UIToFPOp>(op, in, target,
+                                                              rewriter, mask)
+                           : lowerVectorCast<arith::SIToFPOp>(op, in, target,
+                                                              rewriter, mask);
+    if (failed(result))
+      return failure();
+    if (scalar)
+      rewriter.replaceOpWithNewOp<LLVM::ExtractElementOp>(op, *result,
+                                                          laneZero);
+    else
+      rewriter.replaceOp(op, *result);
     return success();
   }
 };
@@ -2212,10 +2267,28 @@ struct ArithToHIVMAVEPass
   void runOnOperation() override {
     ConversionTarget target(getContext());
     target.addLegalDialect<hivmave::AVEDialect, BuiltinDialect,
-                           vector::VectorDialect, hivm::HIVMDialect>();
+                           vector::VectorDialect, hivm::HIVMDialect,
+                           LLVM::LLVMDialect>();
+    target.addIllegalOp<hivm::DeviceCastOp>();
     target.addDynamicallyLegalOp<arith::ConstantOp>([&](arith::ConstantOp op) {
       return !isa<VectorType>(op->getResult(0).getType());
     });
+    // A typed cast attribute is a semantic requirement. Incomplete legacy
+    // registrations must not leave an apparently successful vector lowering.
+    auto check = getOperation()->walk([&](Operation *op) {
+      if (op->getNumResults() != 1 ||
+          !isa<VectorType>(op->getResult(0).getType()))
+        return WalkResult::advance();
+      if (failed(hivm::resolveNumericRoundMode(op)) ||
+          failed(hivm::resolveNumericUnsignedMode(op))) {
+        op->emitOpError(
+            "unsupported numeric cast attribute on a vector operation");
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (check.wasInterrupted())
+      return signalPassFailure();
     RewritePatternSet patterns(&getContext());
     hivmave::populateArithToHIVMAVEConversionPatterns(patterns);
     if (failed(applyPartialConversion(getOperation(), target,
@@ -2485,8 +2558,13 @@ void mlir::hivmave::populateArithToHIVMAVEConversionPatterns(
       UnaryOpPattern<arith::NegFOp, hivmave::VFNegOp>,
       UnaryOpPattern<math::ExpOp, hivmave::VFExpOp>,
       UnaryOpPattern<math::AbsFOp, hivmave::VFAbsOp>,
-      UnaryOpPattern<math::AbsIOp, hivmave::VFAbsOp>, RoundOpPattern,
-      UnaryOpPattern<math::LogOp, hivmave::VFLnOp>,
+      UnaryOpPattern<math::AbsIOp, hivmave::VFAbsOp>,
+      RoundOpPattern<math::RoundOp, hivm::RoundMode::ROUND>,
+      RoundOpPattern<math::RoundEvenOp, hivm::RoundMode::RINT>,
+      RoundOpPattern<math::FloorOp, hivm::RoundMode::FLOOR>,
+      RoundOpPattern<math::CeilOp, hivm::RoundMode::CEIL>,
+      RoundOpPattern<math::TruncOp, hivm::RoundMode::TRUNC>,
+      UnaryOpPattern<math::LogOp, hivmave::VFLnOp>, DeviceCastToAVE,
       VFTypeConvertionPattern<arith::ExtFOp>,
       VFTypeConvertionPattern<arith::TruncFOp>,
       VFTypeConvertionPattern<arith::ExtSIOp>,

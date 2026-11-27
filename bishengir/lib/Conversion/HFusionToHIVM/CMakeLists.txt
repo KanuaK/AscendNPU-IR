@@ -1,7 +1,5 @@
 add_bishengir_conversion_library(BiShengIRHFusionToHIVM
   HFusionToHIVM.cpp
-  Matmul.cpp
-  Reduction.cpp
   Utils.cpp
 
   ADDITIONAL_HEADER_DIRS
@@ -11,9 +9,14 @@ add_bishengir_conversion_library(BiShengIRHFusionToHIVM
   BiShengIRConversionPassIncGen
 
   LINK_LIBS PUBLIC
-  BiShengIRHIVMDialect
-  MLIRIR
-  MLIRBufferizationTransforms
-  MLIRLinalgDialect
+  BiShengIRAnnotationDialect
+  BiShengIRCompatHFusion
+  BiShengIRHACCUtils
   BiShengIRHFusionDialect
+  BiShengIRHIVMDialect
+  BiShengIRToHIVM
+  MLIRFuncDialect
+  MLIRIR
+  MLIRLinalgDialect
+  MLIRTransforms
 )

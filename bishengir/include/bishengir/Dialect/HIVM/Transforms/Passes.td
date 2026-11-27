@@ -1565,6 +1565,22 @@ def HIVMVectorize : HIVMPass<"hivm-vectorize", "ModuleOp"> {
   let dependentDialects = ["transform::TransformDialect"];
 }
 
+def HIVMGenericUnroller : HIVMPass<"hivm-generic-unroller", "func::FuncOp"> {
+  let summary = "Scalarize non-vectorizable linalg.reduce operations";
+  let description = [{
+    Lowers non-vectorizable linalg.reduce operations (or only those tagged with
+    `hivm.vectorize.scalarize`) into explicit scalar `scf.for` nests without
+    requiring the HFusion dialect.
+  }];
+  let constructor = "mlir::hivm::createHIVMGenericUnrollerPass()";
+  let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
+                           "scf::SCFDialect", "tensor::TensorDialect"];
+  let options = [Option<
+      "onlyScalarizeTagged", "only-scalarize-tagged", "bool",
+      /*default=*/"false",
+      "Only scalarize linalg.reduce ops explicitly marked for scalarization">];
+}
+
 def InsertInitAndFinishForDebug
     : HIVMPass<"hivm-insert-init-and-finish-for-debug"> {
   let summary = "insert init and finish for debug";

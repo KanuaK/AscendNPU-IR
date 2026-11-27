@@ -688,77 +688,12 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
   return outputBin;
 }
 
-std::optional<std::string> linkMixKernel(StringRef bishengPath,
-                                         const SmallVector<StringRef> &inputs,
-                                         const std::string &output,
-                                         const HIVMCMainConfig &config) {
-  StringRef exe = "ld.lld";
-
-  SmallVector<StringRef> arguments;
-  arguments.push_back(""); // occupied for bin
-  arguments.push_back("-m");
-  arguments.push_back("aicorelinux");
-  arguments.push_back("-Ttext");
-  arguments.push_back("0");
-  arguments.push_back("-z");
-  arguments.push_back("separate-loadable-segments");
-  arguments.push_back("-z");
-  arguments.push_back("norelro");
-  arguments.push_back("-q"); // generate relocations
-  arguments.push_back("-r");
-
-  SmallVector<std::string> linkArgs;
-  if (config.shouldEnableSanitizer()) {
-    linkArgs.push_back("-L" + getAscendPath().str() +
-                       "/tools/mssanitizer/lib64");
-    linkArgs.push_back("-lsanitizer_stub_dav-c220-vec");
-    linkArgs.push_back("-lsanitizer_stub_dav-c220-cube");
-    arguments.insert(arguments.end(), linkArgs.begin(), linkArgs.end());
-  }
-
-  arguments.push_back("-o");
-  arguments.push_back(output);
-  for (auto &input : inputs) {
-    arguments.push_back(input);
-  }
-
-  if (failed(execute(exe, bishengPath, arguments)))
-    return std::nullopt;
-
-  return output;
-}
-
-LogicalResult relocBinary(const std::string &unrelocFile,
-                          const HIVMCMainConfig &config) {
-  auto unrelocBin = tryReplaceExtension(unrelocFile, "o");
-  SmallVector<StringRef> arguments;
-  arguments.push_back(""); // occupied for bin
-  arguments.push_back("-m");
-  arguments.push_back("aicorelinux");
-  arguments.push_back("-Ttext");
-  arguments.push_back("0");
-  arguments.push_back(unrelocBin);
-  arguments.push_back("-q");
-  arguments.push_back("-static");
-
-  SmallVector<std::string> linkArgs;
-  if (config.shouldEnableSanitizer()) {
-    linkArgs.push_back("-L" + getAscendPath().str() +
-                       "/tools/mssanitizer/lib64");
-    linkArgs.push_back("-lsanitizer_stub_dav-c220-vec");
-    linkArgs.push_back("-lsanitizer_stub_dav-c220-cube");
-    arguments.insert(arguments.end(), linkArgs.begin(), linkArgs.end());
-  }
-
-  arguments.push_back("-o");
-  arguments.push_back(unrelocBin);
-
-  StringRef exe = "ld.lld";
-  auto bishengPath = getBiShengInstallPath();
-  if (failed(execute(exe, bishengPath, arguments)))
-    return failure();
-
-  return success();
+LogicalResult relocateDeviceObject(StringRef outputFile,
+                                   const HIVMCMainConfig &config) {
+  std::string object = tryReplaceExtension(outputFile, "o");
+  return bishengir::runDeviceLink(codegen::DeviceLinkMode::Relocation,
+                                  getBiShengInstallPath(), {object}, object,
+                                  config.shouldEnableSanitizer());
 }
 
 llvm::Error
@@ -882,10 +817,10 @@ lowerDeviceToBinary(const SmallVector<IRModulePair> &llvmModules,
                    linkerInputs.begin(),
                    [](const std::string &o) { return StringRef(o); });
     auto bishengPath = getBiShengInstallPath();
-    auto finalObjectMaybe =
-        linkMixKernel(bishengPath, linkerInputs,
-                      tryReplaceExtension(outputFile, "o"), config);
-    if (!finalObjectMaybe) {
+    if (failed(bishengir::runDeviceLink(codegen::DeviceLinkMode::MixedObject,
+                                        bishengPath, linkerInputs,
+                                        tryReplaceExtension(outputFile, "o"),
+                                        config.shouldEnableSanitizer()))) {
       return llvm::make_error<DeviceCompileError>();
     }
   }
@@ -1191,7 +1126,7 @@ llvm::Error runDeviceBiShengLIRCompile(
   // if enable bin relocation, do relocation to verify func is all defined
   // note: the reloc binary will replace outputFile
   if (config.shouldRelocateBinary()) {
-    if (failed(relocBinary(outputFile, config))) {
+    if (failed(relocateDeviceObject(outputFile, config))) {
       return llvm::make_error<DeviceCompileError>();
     }
   }

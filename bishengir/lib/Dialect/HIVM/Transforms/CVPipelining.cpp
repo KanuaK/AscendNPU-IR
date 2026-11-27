@@ -23,7 +23,6 @@
 #include "bishengir/Dialect/HIVM/Transforms/TightlyCoupledBufferUtils.h"
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/TileUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/HIVMAliasAnalysis.h"
-#include "bishengir/Dialect/HIVM/Utils/PipeSchedule/Alg/Sms/SmsScheduler.h"
 #include "bishengir/Dialect/HIVM/Utils/PipeSchedule/CostModel/MSCostModel.h"
 #include "bishengir/Dialect/HIVM/Utils/PipeSchedule/MsDagBuilder.h"
 #include "bishengir/Dialect/HIVM/Utils/PipeSchedule/MsPartitioner.h"
@@ -34,6 +33,7 @@
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Transforms/Schedule/SmsScheduler.h"
 
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "mlir/Analysis/SliceAnalysis.h"

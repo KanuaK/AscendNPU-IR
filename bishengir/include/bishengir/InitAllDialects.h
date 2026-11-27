@@ -48,6 +48,7 @@
 #include "bishengir/Dialect/Bufferization/Transforms/TilingInterfaceImpl.h"
 #include "bishengir/Dialect/HFusion/Transforms/BufferizableOpInterfaceImpl.h"
 #include "bishengir/Dialect/HFusion/Transforms/DecomposeOpInterfaceImpl.h"
+#include "bishengir/Dialect/HFusion/Transforms/NumericCastCompat.h"
 #include "bishengir/Dialect/HFusion/Transforms/TilingInterfaceImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/BufferizableOpInterfaceImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/HIVMTilingInterfaceImpl.h"
@@ -123,6 +124,7 @@ inline void registerAllDialects(mlir::DialectRegistry &registry) {
   mlir::hfusion::registerTilingInterfaceExternalModels(registry);
   mlir::hfusion::registerBufferizableOpInterfaceExternalModels(registry);
   mlir::hfusion::registerDecomposeInterfaceExternalModels(registry);
+  mlir::hfusion::registerNumericCastCompatExtension(registry);
   mlir::hivm::registerTilingInterfaceExternalModels(registry);
   mlir::scf_ext::registerBufferizableOpInterfaceExternalModels(registry);
   bishengir::arith::registerBufferizableOpInterfaceExternalModels(registry);

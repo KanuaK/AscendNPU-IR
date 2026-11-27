@@ -21,6 +21,7 @@
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"
 #include "bishengir/Dialect/SCF/Transforms/Transform.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Frontend/TritonKernel.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -187,34 +188,6 @@ public:
   void runOnOperation() override;
 };
 
-void markWorkspaceArgument(func::FuncOp funcOp) {
-  constexpr StringRef workspaceArgName = "WorkspaceArgIdx";
-  if (!funcOp->hasAttr(workspaceArgName))
-    return;
-  int64_t workspaceArgIdx =
-      funcOp->getAttrOfType<IntegerAttr>(workspaceArgName).getInt();
-  assert(funcOp.getNumArguments() > workspaceArgIdx);
-
-  funcOp.setArgAttrs(
-      workspaceArgIdx,
-      SmallVector<NamedAttribute>{hacc::createHACCKernelArgAttr(
-          funcOp.getContext(), hacc::KernelArgType::kWorkspace)});
-}
-
-void markSyncBlockLockArgument(func::FuncOp funcOp) {
-  constexpr StringRef lockArgName = "SyncBlockLockArgIdx";
-  if (!funcOp->hasAttr(lockArgName))
-    return;
-  int64_t syncBlockLockArgIdx =
-      funcOp->getAttrOfType<IntegerAttr>(lockArgName).getInt();
-  assert(funcOp.getNumArguments() > syncBlockLockArgIdx);
-
-  funcOp.setArgAttrs(
-      syncBlockLockArgIdx,
-      SmallVector<NamedAttribute>{hacc::createHACCKernelArgAttr(
-          funcOp.getContext(), hacc::KernelArgType::kSyncBlockLock)});
-}
-
 /// triton print op is converted triton_print func call in triton adaptor,
 /// therefore this pattern match func call of which func name starts with
 /// "triton_print".
@@ -260,6 +233,9 @@ struct TritonPrintToHFusionPrintPattern
     // unsigned library entry (uint8_t/uint16_t/uint32_t) can be selected.
     auto isSignedAttr = funcOp->getAttrOfType<DenseI32ArrayAttr>("isSigned");
     auto argOperands = callOp.getArgOperands();
+    if (argOperands.empty())
+      bishengir::frontend::emitTritonPrintPrefix(rewriter, callOp.getLoc(),
+                                                 prefixAttr.getValue());
     for (unsigned i = 0; i < argOperands.size(); ++i) {
       auto printOp = rewriter.create<hfusion::PrintOp>(
           callOp.getLoc(), prefixAttr, hexAttr, argOperands[i]);
@@ -268,7 +244,9 @@ struct TritonPrintToHFusionPrintPattern
                          rewriter.getDenseI32ArrayAttr({isSignedAttr[i]}));
     }
     rewriter.eraseOp(callOp);
-    rewriter.eraseOp(funcOp);
+    if (funcOp.isPrivate() &&
+        SymbolTable::symbolKnownUseEmpty(funcOp, funcOp->getParentOp()))
+      rewriter.eraseOp(funcOp);
 
     return success();
   }
@@ -325,7 +303,9 @@ struct TritonAssertToHFusionAssertPattern
       rewriter.create<hfusion::AssertOp>(callOp.getLoc(), msgAttr, originArg);
     }
     rewriter.eraseOp(callOp);
-    rewriter.eraseOp(funcOp);
+    if (funcOp.isPrivate() &&
+        SymbolTable::symbolKnownUseEmpty(funcOp, funcOp->getParentOp()))
+      rewriter.eraseOp(funcOp);
 
     return success();
   }
@@ -1291,47 +1271,6 @@ struct TritonIndirectStoreToHFusionIndirectStorePattern
   }
 };
 
-static constexpr StringLiteral kGMAddrArgIndicesAttrName = "gm_addr_args_indices";
-
-template <typename CustomOpT>
-void setCustomOpBuiltinGMArgAttrs(Operation *op) {
-  if (!isa<CustomOpT>(op))
-    return;
-
-  CustomOpT customOp = cast<CustomOpT>(op);
-  auto funcOp = customOp->template getParentOfType<func::FuncOp>();
-  assert(funcOp);
-  if (const auto indicesAttr =
-          customOp->template getAttrOfType<DenseI32ArrayAttr>(
-              kGMAddrArgIndicesAttrName)) {
-    for (int32_t i : indicesAttr.asArrayRef()) {
-      Value operand = customOp.getOperand(static_cast<size_t>(i));
-      // A GM pointer reaches the op either directly as a kernel argument or as
-      // a view of one: folding an offset into it, as in `k_ptr + group *
-      // stride`, makes it a memref.reinterpret_cast of the argument. Both name
-      // the same argument, so resolve the view chain before asking which
-      // argument it is -- getArgumentIndex itself only answers for a value that
-      // is already a block argument.
-      if (isa<OpResult>(operand) && isa<BaseMemRefType>(operand.getType()))
-        operand = utils::tracebackMemRef(operand);
-      const int64_t funcArgIdx = utils::getArgumentIndex(operand);
-      // Fails only for an operand not rooted in a kernel argument at all, which
-      // no GM address should be; leave those unmarked rather than indexing the
-      // argument attribute list out of bounds.
-      if (funcArgIdx < 0 ||
-          funcArgIdx >= static_cast<int64_t>(funcOp.getNumArguments())) {
-        customOp->emitWarning("gm_addr_args_indices names operand ")
-            << i << ", which does not resolve to a kernel argument";
-        continue;
-      }
-      funcOp.setArgAttr(static_cast<unsigned>(funcArgIdx),
-                        hacc::KernelArgTypeAttr::name,
-                        hacc::KernelArgTypeAttr::get(
-                            op->getContext(), hacc::KernelArgType::kGMAddr));
-    }
-  }
-}
-
 } // end anonymous namespace
 
 void AdaptTritonKernelPass::runOnOperation() {
@@ -1367,32 +1306,8 @@ void AdaptTritonKernelPass::runOnOperation() {
     return;
   }
 
-  if (hacc::utils::isRegBasedArch(module)) {
-    module.walk([&](Operation *op) {
-      setCustomOpBuiltinGMArgAttrs<hivm::CustomOp>(op);
-      setCustomOpBuiltinGMArgAttrs<hivm::CustomMacroOp>(op);
-    });
-  }
-
-  module.walk([&](func::FuncOp funcOp) {
-    std::string globalKernelStr{"global_kernel"};
-    auto attr = funcOp->getAttr(globalKernelStr);
-    if (!attr) {
-      return;
-    }
-    hacc::utils::setDeviceEntry(funcOp);
-    funcOp->removeAttr(globalKernelStr);
-
-    // Extract workspace and sync-block-lock argument info if it exists and then
-    // remark HACC attribute
-    markWorkspaceArgument(funcOp);
-    markSyncBlockLockArgument(funcOp);
-  });
-
-  // membase-only
-  if (hacc::utils::isMemBasedArch(module)) {
-    module->setAttr(utils::kMemrefAsPtr, UnitAttr::get(context));
-  }
+  if (failed(bishengir::frontend::importTritonKernelABI(module)))
+    signalPassFailure();
 }
 
 std::unique_ptr<Pass> mlir::hfusion::createAdaptTritonKernelPass() {

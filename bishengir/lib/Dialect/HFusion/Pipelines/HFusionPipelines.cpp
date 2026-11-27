@@ -26,6 +26,7 @@
 #include "bishengir/Dialect/Symbol/Transforms/Passes.h"
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
 #include "bishengir/Transforms/Passes.h"
+#include "bishengir/Transforms/Tensor/KernelTransforms.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/Passes.h"
@@ -37,44 +38,14 @@
 namespace mlir {
 namespace hfusion {
 
-enum CanonicaliziationPattern {
-  FoldFillWithTensorReshapeCollapse = 0,
-  FoldFillWithTensorReshapeExpand = 1,
-  FoldTransposeWithTranspose = 2
-};
-
-static DenseMap<int, std::string> canonicalizationEnumMap = {
-    {FoldFillWithTensorReshapeCollapse,
-     "(anonymous "
-     "namespace)::FoldFillWithTensorReshape<mlir::tensor::CollapseShapeOp>"},
-    {FoldFillWithTensorReshapeExpand,
-     "(anonymous "
-     "namespace)::FoldFillWithTensorReshape<mlir::tensor::ExpandShapeOp>"},
-    {FoldTransposeWithTranspose, "FoldTransposeWithTranspose"}};
-
-enum DisableCanonicalizationPhase {
-  NoRestriction = 0,
-  AfterFlattenBeforeAutoSchedule = 1,
-  AfterAutoSchedule = 2
-};
-
-static DenseMap<int, std::vector<std::string>> phaseToDisabledMap = {
-    {NoRestriction, {}},
-    {AfterFlattenBeforeAutoSchedule,
-     {canonicalizationEnumMap[FoldFillWithTensorReshapeCollapse],
-      canonicalizationEnumMap[FoldFillWithTensorReshapeExpand]}},
-    {AfterAutoSchedule, {canonicalizationEnumMap[FoldTransposeWithTranspose]}}};
+using bishengir::tensor::GraphPhase;
 
 static void
 canonicalizationPipeline(OpPassManager &pm,
-                         const HFusionPipelineOptions &hfusionOptions,
-                         DisableCanonicalizationPhase phase = NoRestriction) {
-  pm.addPass(createCSEPass());
-  CanonicalizerOptions options;
-  options.disabledPatterns = phaseToDisabledMap[phase];
-  pm.addPass(bishengir::createExtendedCanonicalizerPass(options));
-  pm.nest<func::FuncOp>().addPass(tensor::createNormalizeTensorOpsPass(
-      /*skipAlignedSlice=*/hfusionOptions.enableTritonKernelCompile));
+                         const HFusionPipelineOptions &options,
+                         GraphPhase phase = GraphPhase::BeforeFlatten) {
+  bishengir::tensor::addGraphCanonicalization(
+      pm, phase, options.enableTritonKernelCompile);
 }
 
 static void preProcess(OpPassManager &pm,
@@ -181,91 +152,11 @@ static void flattenAndFold(OpPassManager &pm,
   pm.nest<func::FuncOp>().addPass(createFlattenOpsPass(flattenOpsOpt));
   pm.nest<func::FuncOp>().addPass(
       tensor::createCanonicalizeTensorReshapePass());
-  canonicalizationPipeline(pm, options, AfterFlattenBeforeAutoSchedule);
+  canonicalizationPipeline(pm, options, GraphPhase::BeforeTiling);
   pm.nest<func::FuncOp>().addPass(createCacheIOForReturnArg());
   // Pass to fold `tensor.empty` ops.
   pm.nest<func::FuncOp>().addPass(tensor::createFoldTensorEmptyPass());
-  canonicalizationPipeline(pm, options, AfterFlattenBeforeAutoSchedule);
-}
-
-static void inferAndOutlineOp(OpPassManager &pm,
-                              const HFusionPipelineOptions &options) {
-  pm.nest<func::FuncOp>().addPass(createFoldSymbolicDimPass());
-  pm.nest<func::FuncOp>().addPass(createInferFuncFusionKind());
-  HFusionOpFusionOptions opFusionPassOption;
-  opFusionPassOption.alwaysInline = false;
-  opFusionPassOption.moveOutToParam = false;
-  opFusionPassOption.outputMode = OutputMode::Multiple;
-  opFusionPassOption.maxHorizontalFusionSize =
-      options.hfusionMaxHorizontalFusionSize;
-  opFusionPassOption.enableMultiKernel = options.enableMultiKernel;
-  pm.addPass(createHFusionOpFusionPass(opFusionPassOption));
-  canonicalizationPipeline(pm, options, AfterFlattenBeforeAutoSchedule);
-  OutlineSingleOpOptions OutlineSingleOpOptions;
-  OutlineSingleOpOptions.moveOutToParam = false;
-  pm.nest<func::FuncOp>().addPass(
-      createOutlineSingleOpPass(OutlineSingleOpOptions));
-  canonicalizationPipeline(pm, options, AfterFlattenBeforeAutoSchedule);
-  pm.nest<func::FuncOp>().addPass(createUnfoldSymbolicDimPass());
-  pm.nest<func::FuncOp>().addPass(createDropSymbolsPass());
-  pm.addPass(createEliminateDuplicateFuncsPass());
-}
-
-static void
-hfusionTilingOptimizationPipeline(OpPassManager &pm,
-                                  const HFusionPipelineOptions &options) {
-  pm.addPass(createConstantizeTilingDataPass());
-  canonicalizationPipeline(pm, options, AfterAutoSchedule);
-  PackTilingDataOptions packOptions;
-  packOptions.emitGetTilingStructSizeFunction =
-      !options.enableMultiKernel;
-  packOptions.packTilingKey = false;
-  pm.addPass(createPackTilingDataPass(packOptions));
-  // after tiling is all constantized and packed, try to simplify loops
-  pm.addPass(createArithToAffineConversionPass());
-  canonicalizationPipeline(pm, options, AfterAutoSchedule);
-  pm.addPass(createSCFForLoopCanonicalizationPass());
-  canonicalizationPipeline(pm, options, AfterAutoSchedule);
-}
-
-static void hfusionAutoSchedulePipeline(OpPassManager &pm,
-                                        const HFusionPipelineOptions &options) {
-  if (options.enableOpsReorder)
-    pm.nest<func::FuncOp>().addPass(createReorderOpsByBFS());
-  canonicalizationPipeline(pm, options, AfterFlattenBeforeAutoSchedule);
-  // Decompose tranpose ops before auto-schedule
-  DecomposeOptions decomposeOptions;
-  decomposeOptions.hfusionDecomposePhase =
-      bishengir::DecomposePhase::AFTER_HFUSION_FLATTEN;
-  pm.nest<func::FuncOp>().addPass(createDecomposePass(decomposeOptions));
-  // BEGIN AUTO SCHEDULE
-  AutoScheduleOptions autoScheduleOptions;
-  autoScheduleOptions.blockDim = options.blockDim;
-  autoScheduleOptions.enableAutoMultiBuffer = options.enableAutoMultiBuffer;
-  autoScheduleOptions.enableDeterministicComputing =
-      options.enableDeterministicComputing;
-  autoScheduleOptions.maxBufferCntTuning = options.hfusionMaxBufferCountTuning;
-  autoScheduleOptions.cubeTilingTuning = options.cubeTilingTuning;
-  autoScheduleOptions.enableCountBufferDmaOpt =
-      options.enableHfusionCountBufferDmaOpt;
-  autoScheduleOptions.externalTilingFuncPath = options.externalTilingFuncPath;
-  autoScheduleOptions.enableManageHostResources =
-      options.enableManageHostResources;
-  autoScheduleOptions.enableSymbolAnalysis = options.enableSymbolAnalysis;
-  pm.addPass(createHFusionAutoSchedulePass(autoScheduleOptions));
-  // END AUTO SCHEDULE
-  pm.nest<func::FuncOp>().addPass(createDecomposeMulti());
-  // Auto Schedule might generated generic ops.
-  pm.nest<func::FuncOp>().addPass(createConvertGenericToNamedOpPass());
-  if (options.enableOpsReorder) {
-    canonicalizationPipeline(pm, options, AfterAutoSchedule);
-    pm.nest<func::FuncOp>().addPass(createReorderOpsByBFS());
-  }
-  hfusionTilingOptimizationPipeline(pm, options);
-  if (!options.enableMultiKernel) {
-    WrapHostFuncOptions wrapOptions{/*removeUnusedArguments=*/true};
-    pm.addPass(createWrapHostFuncPass(wrapOptions));
-  }
+  canonicalizationPipeline(pm, options, GraphPhase::BeforeTiling);
 }
 
 static void postProcess(OpPassManager &pm,
@@ -305,13 +196,28 @@ void buildHFusionPipelines(OpPassManager &pm,
       preFlattenPass(pm, options);
       flattenAndFold(pm, options);
     }
-    inferAndOutlineOp(pm, options);
+    bishengir::tensor::addKernelFormation(
+        pm,
+        {options.hfusionMaxHorizontalFusionSize, options.enableMultiKernel});
     postProcessOutlinedKernel(pm);
     if (options.enableMultiKernel) {
       preFlattenPass(pm, options);
       flattenAndFold(pm, options);
     }
-    hfusionAutoSchedulePipeline(pm, options);
+    bishengir::tensor::GraphTilingOptions tiling;
+    tiling.blockDim = options.blockDim;
+    tiling.enableAutoMultiBuffer = options.enableAutoMultiBuffer;
+    tiling.enableDeterministicComputing = options.enableDeterministicComputing;
+    tiling.maxBufferCountTuning = options.hfusionMaxBufferCountTuning;
+    tiling.cubeTilingTuning.assign(options.cubeTilingTuning.begin(),
+                                   options.cubeTilingTuning.end());
+    tiling.enableCountBufferDmaOpt = options.enableHfusionCountBufferDmaOpt;
+    tiling.externalTilingFuncPath = options.externalTilingFuncPath;
+    tiling.enableManageHostResources = options.enableManageHostResources;
+    tiling.enableSymbolAnalysis = options.enableSymbolAnalysis;
+    tiling.enableOpsReorder = options.enableOpsReorder;
+    tiling.enableMultiKernel = options.enableMultiKernel;
+    bishengir::tensor::addGraphTiling(pm, tiling);
   } else {
     pm.nest<func::FuncOp>().addPass(
         tensor::createCanonicalizeTensorReshapePass());
@@ -325,7 +231,7 @@ void buildHFusionPipelines(OpPassManager &pm,
     pm.nest<func::FuncOp>().addPass(
         tensor::createNormalizeLastDimUnalignedTensorOpPass());
   }
-  canonicalizationPipeline(pm, options, AfterAutoSchedule);
+  canonicalizationPipeline(pm, options, GraphPhase::AfterTiling);
   postProcess(pm, options);
 }
 

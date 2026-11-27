@@ -48,6 +48,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   InferFuncFusionKind.cpp
   InferOutShapes.cpp
   MergeVecScope.cpp
+  NumericCastCompat.cpp
   Normalize.cpp
   NormalizeSliceOps.cpp
   OpFusion.cpp
@@ -100,8 +101,11 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   BiShengIRTransform
   BiShengIRHACCDialect
   BiShengIRHACCUtils
+  BiShengIRTritonKernelABI
+  BiShengIRVectorFunction
   BiShengIRHIVMDialect
   BiShengIRHIVMTransforms
+  BiShengIRHIVMVectorizeTransformOps
   BiShengIRTensorViewDialect
   BiShengIRHFusionAnalysis
   BiShengIRMathExtDialect

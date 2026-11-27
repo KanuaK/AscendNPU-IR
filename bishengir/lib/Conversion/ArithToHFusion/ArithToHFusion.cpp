@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/ArithToHFusion/ArithToHFusion.h"
+#include "bishengir/Conversion/Compute/TensorCompute.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HFusion/Utils/Utils.h"
@@ -47,49 +48,6 @@ static bool operateOnTensors(Operation *op) {
   return llvm::all_of(op->getOperandTypes(),
                       [](Type type) { return isa<RankedTensorType>(type); });
 }
-
-template <typename UnaryOp, linalg::UnaryFn linalgFn>
-struct ElementwiseOpToLinalgUnary : public OpRewritePattern<UnaryOp> {
-  using OpRewritePattern<UnaryOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(UnaryOp op,
-                                PatternRewriter &rewriter) const final {
-    if (!operateOnTensors(op))
-      return failure();
-    Value inner = op.getOperand();
-    SmallVector<Value> dsts;
-    if (failed(
-            tensor::getOrCreateDestinations(rewriter, op.getLoc(), op, dsts)))
-      return failure();
-    auto unaryAttr = rewriter.getAttr<linalg::UnaryFnAttr>(linalgFn);
-    auto fnAttr = rewriter.getNamedAttr("fun", unaryAttr);
-    rewriter.replaceOpWithNewOp<linalg::ElemwiseUnaryOp>(
-        op, ValueRange{inner}, ValueRange{dsts}, ArrayRef{fnAttr});
-    return success();
-  }
-};
-
-template <typename BinaryOp, linalg::BinaryFn linalgFn>
-struct ElementwiseOpToLinalgBinary : public OpRewritePattern<BinaryOp> {
-  using OpRewritePattern<BinaryOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(BinaryOp op,
-                                PatternRewriter &rewriter) const final {
-    if (!operateOnTensors(op))
-      return failure();
-    Value lhs = op.getLhs();
-    Value rhs = op.getRhs();
-    SmallVector<Value> dsts;
-    if (failed(
-            tensor::getOrCreateDestinations(rewriter, op.getLoc(), op, dsts)))
-      return failure();
-    auto binaryAttr = rewriter.getAttr<linalg::BinaryFnAttr>(linalgFn);
-    auto fnAttr = rewriter.getNamedAttr("fun", binaryAttr);
-    rewriter.replaceOpWithNewOp<linalg::ElemwiseBinaryOp>(
-        op, ValueRange{lhs, rhs}, ValueRange{dsts}, ArrayRef{fnAttr});
-    return success();
-  }
-};
 
 template <typename UnaryOp, hfusion::UnaryFn hfusionFn>
 struct ElementwiseOpToHFusionUnary : public OpRewritePattern<UnaryOp> {
@@ -409,65 +367,9 @@ struct ElementwiseOpToHFusionSelect : public OpRewritePattern<SelectOp> {
   }
 };
 
-struct ConstantSplatOpToLinalgFillPattern
-    : public OpRewritePattern<arith::ConstantOp> {
-  using OpRewritePattern<arith::ConstantOp>::OpRewritePattern;
-  LogicalResult matchAndRewrite(arith::ConstantOp op,
-                                PatternRewriter &rewriter) const final {
-    if (!operateOnTensors(op))
-      return failure();
-
-    auto shapedType = dyn_cast<ShapedType>(op.getType());
-    if (!shapedType)
-      return failure();
-
-    auto denseAttr = dyn_cast<DenseIntOrFPElementsAttr>(op.getValue());
-    if (!denseAttr || !denseAttr.isSplat())
-      return failure();
-
-    auto elemType = denseAttr.getElementType();
-    if (!elemType.isIntOrIndexOrFloat()) {
-      return failure();
-    }
-
-    auto emptyOp = mlir::tensor::createTensorEmptyOp(rewriter, op->getLoc(),
-                                                     op.getResult());
-
-    TypedAttr typedAttr =
-        elemType.isIntOrIndex()
-            ? (TypedAttr)*denseAttr.getValues<IntegerAttr>().begin()
-            : (TypedAttr)*denseAttr.getValues<FloatAttr>().begin();
-    auto inputConstantOp =
-        rewriter.create<arith::ConstantOp>(op->getLoc(), elemType, typedAttr);
-
-    auto fillOp = rewriter.create<linalg::FillOp>(
-        op->getLoc(), ValueRange(inputConstantOp), ValueRange(emptyOp));
-    rewriter.replaceOp(op, fillOp);
-    return success();
-  }
-};
-
 void mlir::hfusion::populateArithToLinalgConversionPatterns(
     RewritePatternSet &patterns) {
-  patterns.add<
-      ElementwiseOpToLinalgBinary<arith::AddFOp, linalg::BinaryFn::add>,
-      ElementwiseOpToLinalgBinary<arith::AddIOp, linalg::BinaryFn::add>,
-      ElementwiseOpToLinalgBinary<arith::SubFOp, linalg::BinaryFn::sub>,
-      ElementwiseOpToLinalgBinary<arith::SubIOp, linalg::BinaryFn::sub>,
-      ElementwiseOpToLinalgBinary<arith::MulFOp, linalg::BinaryFn::mul>,
-      ElementwiseOpToLinalgBinary<arith::MulIOp, linalg::BinaryFn::mul>,
-      ElementwiseOpToLinalgBinary<arith::DivFOp, linalg::BinaryFn::div>,
-      ElementwiseOpToLinalgBinary<arith::DivSIOp, linalg::BinaryFn::div>,
-      ElementwiseOpToLinalgBinary<arith::DivUIOp,
-                                  linalg::BinaryFn::div_unsigned>,
-      ElementwiseOpToLinalgBinary<arith::MaxSIOp, linalg::BinaryFn::max_signed>,
-      ElementwiseOpToLinalgBinary<arith::MaxUIOp,
-                                  linalg::BinaryFn::max_unsigned>,
-      ElementwiseOpToLinalgBinary<arith::MinSIOp, linalg::BinaryFn::min_signed>,
-      ElementwiseOpToLinalgBinary<arith::MinUIOp,
-                                  linalg::BinaryFn::min_unsigned>,
-      ElementwiseOpToLinalgUnary<arith::NegFOp, linalg::UnaryFn::negf>,
-      ConstantSplatOpToLinalgFillPattern>(patterns.getContext());
+  bishengir::compute::populateArithmetic(patterns);
 }
 
 void mlir::hfusion::populateArithToHFusionConversionPatterns(

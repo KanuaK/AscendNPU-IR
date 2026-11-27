@@ -58,8 +58,8 @@ transform.named_sequence @hivm_vectorize_attempt(
       : (!transform.any_op) -> !transform.any_op
   // Scalarize reductions that have no native vector lowering before the
   // vectorizer runs. The lifter marks those linalg.reduce ops explicitly.
-  %unrolled = transform.apply_registered_pass "hfusion-generic-unroller"
-      to %lifted {options = "only-scalarize-tagged=true"}
+  %unrolled = transform.hivm.unroll_generic %lifted
+      {only_scalarize_tagged = true}
       : (!transform.any_op) -> !transform.any_op
   %vectorized = transform.hivm.vectorize %unrolled {vector_length = 256}
       : (!transform.any_op) -> !transform.any_op

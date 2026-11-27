@@ -83,6 +83,7 @@ add_bishengir_dialect_library(BiShengIRHIVMDialect
   ../Utils/ShapeRegistry.cpp
   ${SKEW_SHAPE_TABLE}
   ../Utils/RegbaseUtils.cpp
+  ../Utils/NumericCastUtils.cpp
   ../Utils/MultiBufferLoopAdapter.cpp
   ../Utils/WorklistBuilder.cpp
   ../Utils/MemrefAliasAnalysisState.cpp
@@ -117,6 +118,7 @@ add_bishengir_dialect_library(BiShengIRHIVMDialect
   MLIRAffineDialect
   MLIRBufferizationDialect
   MLIRArithDialect
+  MLIRArithUtils
   MLIRDataLayoutInterfaces
   MLIRDestinationStyleOpInterface
   MLIRLinalgDialect

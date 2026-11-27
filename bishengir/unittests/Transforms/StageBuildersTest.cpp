@@ -1,0 +1,130 @@
+//===- StageBuildersTest.cpp
+//------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "bishengir/Target/ABI/Workspace.h"
+#include "bishengir/Transforms/Bufferization/Bufferization.h"
+#include "bishengir/Transforms/Device/DataMovement.h"
+#include "bishengir/Transforms/Sync/Synchronization.h"
+#include "bishengir/Transforms/Tensor/KernelTransforms.h"
+#include "mlir/Pass/PassManager.h"
+#include "llvm/Support/raw_ostream.h"
+#include "gtest/gtest.h"
+
+namespace {
+using mlir::OpPassManager;
+using namespace bishengir::sync;
+
+std::string pipeline(const OpPassManager &pm) {
+  std::string text;
+  llvm::raw_string_ostream stream(text);
+  pm.printAsTextualPipeline(stream);
+  return text;
+}
+
+void expectInOrder(const std::string &text,
+                   std::initializer_list<const char *> names) {
+  size_t next = 0;
+  for (llvm::StringRef name : names) {
+    auto pos = text.find(name.str(), next);
+    ASSERT_NE(pos, std::string::npos) << name.str() << " in " << text;
+    next = pos + name.size();
+  }
+}
+
+TEST(Synchronization, ExplicitAndLegacyHaveDifferentRoles) {
+  OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+  IntraCoreOptions intra;
+  intra.mode = IntraCoreMode::Explicit;
+  addIntraCoreSynchronization(pm, intra);
+  EXPECT_TRUE(pm.empty());
+
+  CrossCoreOptions cross;
+  cross.mode = CrossCoreMode::Legacy;
+  cross.disableAutoInjectBlockSync = true;
+  addCrossCoreSynchronization(pm, cross);
+  expectInOrder(pipeline(pm),
+                {"hivm-mark-real-core-type", "hivm-inject-block-sync",
+                 "disable-auto-inject-block-sync=true",
+                 "hivm-mark-real-core-type"});
+}
+
+TEST(Synchronization, DisabledRegBaseSkipsEndpointMarks) {
+  OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+  CrossCoreOptions options;
+  options.forceRegisterBased = true;
+  options.disableAutoInjectBlockSync = true;
+  addCrossCoreSynchronization(pm, options);
+  EXPECT_TRUE(pm.empty());
+}
+
+TEST(Synchronization, BarrierReplacesIntraCoreGraphSolver) {
+  OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+  IntraCoreOptions options;
+  options.mode = IntraCoreMode::BarrierAll;
+  options.useUnitFlags = true;
+  addIntraCoreSynchronization(pm, options);
+  auto text = pipeline(pm);
+  expectInOrder(text, {"hivm-inject-sync", "enable-unit-flag=true"});
+  EXPECT_EQ(text.find("hivm-graph-sync-solver"), std::string::npos);
+}
+
+TEST(DeviceMovement, CoupledExchangePrecedesFixpipe) {
+  OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+  bishengir::device::addRegBaseDataMovement(pm, "Ascend950PR_9579");
+  expectInOrder(pipeline(pm), {"hivm-insert-cv-tight-coupled-buffer",
+                               "hivm-insert-load-store-for-mix-cv",
+                               "hivm-mark-tightly-coupled-buffer",
+                               "hivm-hoist-tightly-coupled-alloc",
+                               "hivm-insert-fixpipe", "hivm-inline-fixpipe"});
+}
+
+TEST(DeviceMovement, LayoutCanRunWithoutExchangeConstruction) {
+  OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+  bishengir::device::addRegBaseLayoutConversions(pm);
+  auto text = pipeline(pm);
+  expectInOrder(text,
+                {"hivm-insert-convert-layout", "hivm-propagate-convert-layout",
+                 "hivm-combine-optimized-convert-layout",
+                 "hivm-convert-layout-to-transpose"});
+  EXPECT_EQ(text.find("hivm-insert-fixpipe"), std::string::npos);
+}
+
+TEST(Bufferization, LoopCopiesPrecedeVectorFunctionInlining) {
+  for (bool regBase : {false, true}) {
+    OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+    bishengir::bufferization::addDeviceBufferization(pm, regBase);
+    auto text = pipeline(pm);
+    expectInOrder(text, {"normalize-to-tensor", "insert-loop-init-copies",
+                         "tensor-copy-insertion", "tensor-copy-insertion",
+                         "bufferize-module-op"});
+    if (regBase)
+      expectInOrder(text, {"tensor-copy-insertion", "inline-func-to-scope",
+                           "bufferize-module-op", "outline-scope"});
+    else
+      EXPECT_EQ(text.find("inline-func-to-scope"), std::string::npos);
+  }
+}
+
+TEST(GraphTiling, FusionAndHostPackingHaveIndependentInputs) {
+  OpPassManager formation("builtin.module", OpPassManager::Nesting::Implicit);
+  bishengir::tensor::addKernelFormation(formation, {3, true});
+  expectInOrder(pipeline(formation),
+                {"hfusion-fuse-ops", "max-horizontal-fusion-size=3",
+                 "hfusion-outline-single-op"});
+  for (bool multi : {false, true}) {
+    OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+    bishengir::abi::addTilingDataPacking(pm, multi);
+    expectInOrder(pipeline(pm),
+                  {"hfusion-constantize-tiling-data",
+                   "hfusion-pack-tiling-data",
+                   multi ? "emit-get-tiling-struct-size-function=false"
+                         : "emit-get-tiling-struct-size-function=true"});
+  }
+}
+} // namespace

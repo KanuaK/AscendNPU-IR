@@ -16,9 +16,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/Pipelines/ConvertToHIVMPipeline.h"
+#include "bishengir/Compat/HFusion/DeviceMapping.h"
 #include "bishengir/Conversion/Passes.h"
 #include "bishengir/Conversion/ProtonToHIVM/ProtonToHIVM.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
+#include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -32,15 +33,16 @@ void buildConvertToHIVMPipeline(OpPassManager &pm,
                                 const ConvertToHIVMPipelineOptions &options) {
   if (options.enableRegBaseHIVMPipe)
     pm.addPass(bishengir::triton::proton::a5::createConvertProtonToHIVMPass());
-  ConvertHFusionToHIVMOptions hfs2hivmOptions;
-  hfs2hivmOptions.mmMapMode = options.enableTritonKernelCompile
-                                  ? hfusion::MmMapMode::MacroInstr
-                                  : hfusion::MmMapMode::CoreOp;
-  hfs2hivmOptions.isEnableUbufSaving = options.enableUbufSaving;
-  hfs2hivmOptions.isDisableSizeAlignForCast = options.disableSizeAlignForCast;
+  ::bishengir::DeviceConversionOptions device;
+  device.matmul = options.enableTritonKernelCompile
+                      ? ::bishengir::MatmulMapping::MacroInstruction
+                      : ::bishengir::MatmulMapping::CoreOp;
+  device.enableUbufSaving = options.enableUbufSaving;
+  device.disableSizeAlignForCast = options.disableSizeAlignForCast;
   if (options.enableRegBaseHIVMPipe)
     pm.nest<func::FuncOp>().addPass(createCanonicalizerPass());
-  pm.addPass(createHFusionToHIVMConversionPass(hfs2hivmOptions));
+  pm.addPass(::bishengir::createMapToDevicePass(
+      device, ::bishengir::compat::populateHFusionToHIVM));
   if (options.enableTritonKernelCompile) {
     pm.nest<func::FuncOp>().addPass(createTritonGlobalKernelArgsToHIVMOpPass());
   }

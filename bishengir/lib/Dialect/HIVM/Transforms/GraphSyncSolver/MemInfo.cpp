@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/MemInfo.h"
+#include "bishengir/Analysis/Access/SliceOverlap.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/Utility.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -256,9 +257,8 @@ bool SubviewInfo::checkConflict(const SubviewInfo &subviewInfo1,
   HyperrectangularSlice slice2(subviewInfo2.getOffsets(),
                                subviewInfo2.getSizes(),
                                subviewInfo2.getStrides());
-  FailureOr<bool> overlapping = areOverlappingStaticSlices(slice1, slice2);
   // Unknown or dynamic bounds deliberately remain conflicting.
-  return failed(overlapping) || *overlapping;
+  return !bishengir::access::areProvablyDisjoint(slice1, slice2);
 }
 
 static bool checkUnderlyingMemoryConflict(

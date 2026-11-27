@@ -112,7 +112,7 @@ LogicalResult checkVectorFunctionBody(func::FuncOp function,
               "' left in vector function '" + function.getSymName().str() + "'";
       return WalkResult::interrupt();
     }
-    if (isHIVMOp(op)) {
+    if (isHIVMOp(op) && !isa<DeviceCastOp>(op)) {
       error = "HIVM operation '" + op->getName().getStringRef().str() +
               "' must remain in the caller of vector function '" +
               function.getSymName().str() + "'";

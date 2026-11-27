@@ -17,7 +17,28 @@
 
 #include "bishengir-c/Dialect/HFusion.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
+#include "bishengir/Dialect/HFusion/Transforms/NumericCastCompat.h"
 #include "mlir/CAPI/Registration.h"
 
-MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(HFusion, hfusion,
-                                      mlir::hfusion::HFusionDialect)
+namespace {
+void insertHFusion(MlirDialectRegistry registry) {
+  auto *native = unwrap(registry);
+  native->insert<mlir::hfusion::HFusionDialect>();
+  mlir::hfusion::registerNumericCastCompatExtension(*native);
+}
+MlirDialect loadHFusion(MlirContext ctx) {
+  mlir::DialectRegistry registry;
+  mlir::hfusion::registerNumericCastCompatExtension(registry);
+  unwrap(ctx)->appendDialectRegistry(registry);
+  return wrap(unwrap(ctx)->getOrLoadDialect<mlir::hfusion::HFusionDialect>());
+}
+MlirStringRef hfusionNamespace() {
+  return wrap(mlir::hfusion::HFusionDialect::getDialectNamespace());
+}
+} // namespace
+
+MlirDialectHandle mlirGetDialectHandle__hfusion__() {
+  static MlirDialectRegistrationHooks hooks{insertHFusion, loadHFusion,
+                                            hfusionNamespace};
+  return MlirDialectHandle{&hooks};
+}

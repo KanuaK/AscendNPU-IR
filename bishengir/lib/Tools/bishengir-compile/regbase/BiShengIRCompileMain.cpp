@@ -11,8 +11,10 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Compiler/InputPipeline.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Pipelines/v2/TargetUtils.h"
 #include "bishengir/Pass/PassManager.h"
 #include "bishengir/Target/NPU/NPUArchitectureFeatures.h"
 #include "bishengir/Tools/Utils/AuxBitcodePaths.h"
@@ -671,6 +673,14 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     auto arch = hacc::getArchitecture(config.getTarget());
     bool useV2 =
         npu::getDefaultHIVMPipeline(arch) == npu::DefaultHIVMPipeline::kV2;
+    // A pre-tiled standard kernel can go directly through the native HIVM
+    // vectorizer. Resolve the version once so tensor and final phases agree.
+    if (!useV2 && hivm::v2::isSupportedTarget(config.getTarget()) &&
+        config.getEnableTritonKernelCompile() &&
+        config.getEnableHfusionCompile() && config.getEnableHIVMCompile() &&
+        !config.getPureSimt() && !config.getEnableSimdSimtMixCompile() &&
+        !config.getCompileHost() && !config.getDisableHfusionVectorize())
+      useV2 = compiler::canImportStandardKernel(mod);
     config.setUsePipelineVersion(useV2 ? 2 : 1);
   }
 

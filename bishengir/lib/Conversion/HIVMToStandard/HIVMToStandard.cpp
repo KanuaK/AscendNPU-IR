@@ -1715,18 +1715,13 @@ class DebugOpToLibraryCallPattern : public OpRewritePattern<hivm::DebugOp> {
         LLVM::createGlobalString(op.getLoc(), rewriter, prefixStrName,
                                  prefixAttr.strref(), LLVM::Linkage::Private);
     auto ctx = op->getContext();
-    auto prefixLenType = IntegerType::get(ctx, 64);
-    auto prefixLenValue = rewriter.create<LLVM::ConstantOp>(
-        op.getLoc(), prefixLenType,
-        rewriter.getI64IntegerAttr(prefixAttr.size()));
     funcOperands.push_back(prefixValue);
-    funcOperands.push_back(prefixLenValue);
-
-    // Add DebugOp's (non-attr) arguments
-    auto operands = op->getOperands();
-    for (auto val : operands) {
-      funcOperands.push_back(val);
+    if (op.getDebugtype() != "print_prefix") {
+      auto lenTy = rewriter.getI64Type();
+      funcOperands.push_back(rewriter.create<LLVM::ConstantOp>(
+          op.getLoc(), lenTy, rewriter.getI64IntegerAttr(prefixAttr.size())));
     }
+    llvm::append_range(funcOperands, op->getOperands());
 
     // dispatch to different lib calls for assert/print
     std::string libCallName =

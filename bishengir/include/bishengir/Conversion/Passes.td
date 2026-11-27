@@ -462,6 +462,7 @@ def ConvertArithToHIVMAVE : Pass<"convert-arith-to-hivmave", "func::FuncOp"> {
   let dependentDialects = [
     "hivmave::AVEDialect",
     "arith::ArithDialect",
+    "LLVM::LLVMDialect",
     "hivm::HIVMDialect"
   ];
 }

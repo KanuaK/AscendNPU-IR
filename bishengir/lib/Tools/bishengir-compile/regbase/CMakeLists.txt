@@ -41,10 +41,13 @@ add_bishengir_library(BiShengIRRegBaseCompileLib
   ${dialect_libs}
   ${extension_libs}
   BiShengIRCompileConfigLib
+  BiShengIRCompilerInput
   BiShengIRHACCPipelines
   BiShengIRHFusionDialect
   BiShengIRHFusionPipelines
   BiShengIRHIVMPipelines
+  BiShengIRHIVMRegbasePipelines
+  BiShengIRHIVMV2Pipelines
   BiShengIRPass
   BiShengIRScopeDialect
   BiShengIRTransform

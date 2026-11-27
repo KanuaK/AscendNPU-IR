@@ -10,8 +10,6 @@ file(GLOB INSERT_LOAD_STORE_FOR_MIX_CV ${CMAKE_CURRENT_SOURCE_DIR}/InsertLoadSto
 file(GLOB NDDMA CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/NDDMA/*.cpp)
 file(GLOB TILING ${CMAKE_CURRENT_SOURCE_DIR}/Tiling/*.cpp)
 file(GLOB NORMALIZE ${CMAKE_CURRENT_SOURCE_DIR}/regbase/Normalize/*.cpp)
-file(GLOB SMS_ALG_UTILS CONFIGURE_DEPENDS
-     ${CMAKE_CURRENT_SOURCE_DIR}/../Utils/PipeSchedule/Alg/Sms/*.cpp)
 file(GLOB MS_COST_MODEL_UTILS CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/../Utils/PipeSchedule/CostModel/*.cpp)
 file(GLOB MS_UTILS CONFIGURE_DEPENDS
@@ -51,7 +49,6 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   ${PIPELINE_V2}
   ${BUFFER_POOL}
   ${NORMALIZE}
-  ${SMS_ALG_UTILS}
   ${MS_COST_MODEL_UTILS}
   ${MS_UTILS}
   AddFFTSToSyncBlockSetOp.cpp
@@ -101,6 +98,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   HIVMAggregatedDecomposeOp.cpp
   HIVMBubbleUpExtractSlice.cpp
   HIVMDecomposeOp.cpp
+  HIVMGenericUnroller.cpp
   HIVMInlineOTFLoadStore.cpp
   HIVMLowerToLoops.cpp
   HIVMMapForallToBlocks.cpp
@@ -181,7 +179,6 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   SinkOpToConsumerInLoop.cpp
   SinkScalarReadback.cpp
   SIMTVFSubTiling.cpp
-  SplitKernelUtils.cpp
   SplitSimtModule.cpp
   SplitMixedIfConditionals.cpp
   SplitMixKernel.cpp
@@ -216,6 +213,8 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   BiShengIRSyncCapabilityBindingIncGen
 
   LINK_LIBS PUBLIC
+  BiShengIRModuloSchedule
+  BiShengIRCorePartition
   BiShengIRArithTransforms
   BiShengIRVectorTransforms
   MLIRAffineDialect
@@ -256,5 +255,9 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   MLIRVectorDialect
   BiShengIRMemRefExtDialect
   BiShengIRDialectUtils
+  BiShengIRAccessAnalysis
+  BiShengIRMemoryTransforms
+  BiShengIRWorkspaceABI
+  BiShengIRKernelWorkspace
   BiShengIRTransform
   )

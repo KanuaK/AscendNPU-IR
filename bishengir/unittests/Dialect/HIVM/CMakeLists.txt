@@ -90,6 +90,7 @@ target_link_libraries(BiShengIRHIVMLiftToLinalgTests PRIVATE
   MLIRLinalgDialect
   MLIRMathDialect
   MLIRParser
+  MLIRSCFDialect
   MLIRTensorDialect
   MLIRTransformDialect
 )

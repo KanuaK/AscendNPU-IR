@@ -700,7 +700,8 @@ bool isSkippableOp(Operation *op) {
 }
 
 bool isExplicitlyAllowedCollapseOp(Operation *op) {
-  return mlir::reshape_utils::isExplicitlyAllowedCollapseOp(op);
+  return isa<hfusion::InterleaveOp, hfusion::DeinterleaveOp>(op) ||
+         mlir::reshape_utils::isExplicitlyAllowedCollapseOp(op);
 }
 
 bool isContainerAllocator(Operation *op) {

@@ -26,6 +26,8 @@
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExtImpl.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Transforms/Memory/StoragePlan.h"
+#include "bishengir/Transforms/Memory/StorageReuse.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
@@ -1352,15 +1354,14 @@ BufferInfo MemLivenessAnalysis::GetBufferInfo(Operation *op, Value operand,
   Value traceValue = utils::tracebackMemRef(operand);
   auto memRefType = cast<MemRefType>(traceValue.getType());
   bufferInfo.bufferType = memRefType.getElementType();
-  std::optional<int64_t> totalStaticSize =
-      utils::getStaticTotalSize(memRefType.getShape());
-  if (!totalStaticSize.has_value()) {
-    llvm::report_fatal_error(
-        "Failed to obtain op buffer shape size which should be static.");
-  }
-  bufferInfo.constBits =
-      totalStaticSize.value() *
-      static_cast<int64_t>(memRefType.getElementTypeBitWidth());
+  auto elements = bishengir::memory::getStaticStorageElements(memRefType);
+  if (failed(elements))
+    llvm::report_fatal_error("cannot determine the static buffer storage span");
+  auto bits = llvm::checkedMul(
+      *elements, static_cast<int64_t>(memRefType.getElementTypeBitWidth()));
+  if (!bits)
+    llvm::report_fatal_error("buffer storage bit size overflow");
+  bufferInfo.constBits = *bits;
   return bufferInfo;
 }
 
@@ -2622,12 +2623,36 @@ void MemPlan::MergeSameWorkSpaceArgSE() {
   }
 }
 
+static LogicalResult assignSequentialOffsets(StorageEntry *root,
+                                             uint64_t alignment,
+                                             bool useAlignedSize) {
+  SmallVector<StorageEntry *> entries{root};
+  llvm::append_range(entries, root->mergedChildren);
+  SmallVector<uint64_t> sizes;
+  for (StorageEntry *entry : entries) {
+    if (!useAlignedSize && entry->bufInfo->constBits < 0)
+      return failure();
+    sizes.push_back(useAlignedSize
+                        ? entry->alignedConstBits
+                        : static_cast<uint64_t>(entry->bufInfo->constBits));
+  }
+  auto plan = bishengir::memory::planSequentialStorage(
+      sizes, alignment, std::numeric_limits<uint64_t>::max());
+  if (failed(plan))
+    return failure();
+  for (auto [entry, offset] : llvm::zip_equal(entries, plan->offsets))
+    entry->bitsOffset = offset;
+  return success();
+}
+
 PlanStatus MemPlan::PlanMemOffsetOfWholeWorkSpace() {
   for (auto &it : workSpaceArg2rootStorageEntry) {
     StorageEntry *rootStorageEntry = it.second;
     assert(rootStorageEntry && "Root StorageEntry should not be null");
     if (!enableGlobalReuse) {
-      GlobalWorkspaceNoReuse(rootStorageEntry);
+      if (failed(assignSequentialOffsets(rootStorageEntry, workSpaceAlignSize,
+                                         /*useAlignedSize=*/false)))
+        return PlanStatus::PLAN_FAILED;
       continue;
     }
     MemBoundList outline;
@@ -2644,8 +2669,13 @@ PlanStatus MemPlan::PlanMemOffsetOfWholeWorkSpace() {
     StorageEntry *curEntry = rootStorageEntry;
     while (si.childIdx < childrenNum) {
       // TODO: Alignment by type can be considered in the future.
-      curEntry->alignedConstBits = static_cast<uint64_t>(
-          AlignUp(curEntry->bufInfo->constBits, workSpaceAlignSize));
+      if (curEntry->bufInfo->constBits < 0)
+        return PlanStatus::PLAN_FAILED;
+      auto aligned = bishengir::memory::alignUpChecked(
+          curEntry->bufInfo->constBits, workSpaceAlignSize);
+      if (failed(aligned))
+        return PlanStatus::PLAN_FAILED;
+      curEntry->alignedConstBits = *aligned;
       curEntry->childIdx = si.childIdx;
       LogicalResult planResult = MultiSpecPlan(si, outline, history, curEntry);
       if (failed(planResult)) {
@@ -2659,19 +2689,6 @@ PlanStatus MemPlan::PlanMemOffsetOfWholeWorkSpace() {
   }
   planStatus = PlanStatus::PLAN_SUCCESS;
   return planStatus;
-}
-
-void MemPlan::GlobalWorkspaceNoReuse(StorageEntry *rootStorageEntry) {
-  rootStorageEntry->bitsOffset = 0;
-  // TODO: Alignment by type can be considered in the future.
-  uint64_t offset = static_cast<uint64_t>(
-      AlignUp(rootStorageEntry->bufInfo->constBits, workSpaceAlignSize));
-  for (StorageEntry *child : rootStorageEntry->mergedChildren) {
-    child->bitsOffset = offset;
-    // TODO: Alignment by type can be considered in the future.
-    offset += static_cast<uint64_t>(
-        AlignUp(child->bufInfo->constBits, workSpaceAlignSize));
-  }
 }
 
 void MemPlan::ExpandMultiBufferStorageEntry() {
@@ -2736,13 +2753,11 @@ void MemPlan::LayoutNoReuseOffsets(
 
 void MemPlan::PlanBuffersWithoutReuse(StorageEntry *rootStorageEntry,
                                       size_t alignUnit) {
-  uint offset = 0;
-  rootStorageEntry->bitsOffset = offset;
-  offset += rootStorageEntry->alignedConstBits;
-  for (StorageEntry *child : rootStorageEntry->mergedChildren) {
-    child->bitsOffset = offset;
-    offset += child->alignedConstBits;
-  }
+  // Local sizes were already aligned when the allocation entries were built.
+  auto result =
+      assignSequentialOffsets(rootStorageEntry, 1, /*useAlignedSize=*/true);
+  if (failed(result))
+    planStatus = PlanStatus::PLAN_FAILED;
 }
 
 void MemPlan::prepareNoReuseLayout() {
@@ -2873,6 +2888,8 @@ PlanStatus MemPlan::PlanMemAddressOfWholeLocalBuffer() {
     if (iter->second <= maxBits) {
       ReportMemLifeDebugInfo(rootStorageEntry);
       PlanBuffersWithoutReuse(rootStorageEntry, align);
+      if (planStatus == PlanStatus::PLAN_FAILED)
+        return planStatus;
       LDBG("\nApply no reuse plan strategy for " << memScope << " memScope\n");
       continue;
     } else if (rootStorageEntry->mergedChildren.empty()) {
@@ -3459,16 +3476,9 @@ MemPlan::SpecAllocConflictBoundChange(MemBoundList &outline, PlanRecHis &his,
 
 static std::optional<uint64_t>
 findBankCandidate(const MemoryBound &bound, uint64_t residue, uint64_t align) {
-  constexpr uint64_t bankMask = utils::kUBCopyBankSizeInBits - 1;
-  uint64_t alignedOffset = AlignUp(bound.offset, align);
-  uint64_t adjustment =
-      (residue + utils::kUBCopyBankSizeInBits - (alignedOffset & bankMask)) &
-      bankMask;
-  auto candidate = llvm::checkedAddUnsigned(alignedOffset, adjustment);
-  if (!candidate || *candidate >= bound.offset + bound.extent ||
-      *candidate % align != 0)
-    return std::nullopt;
-  return candidate;
+  return bishengir::memory::findAlignedResidueOffset(
+      bishengir::memory::AddressRange{bound.offset, bound.extent}, residue,
+      static_cast<uint64_t>(utils::kUBCopyBankSizeInBits), align);
 }
 
 LogicalResult MemPlan::SpecAllocConflictCrossBoundSplit(
@@ -3901,45 +3911,60 @@ void MemPlan::UpdateOutline(MemBoundList &outline, PlanRecHis &his,
          "section must be large enough for the entry");
   assert(outlineInfo.size == sectionEnd - e->bitsOffset &&
          "section size must start at the entry offset");
-  const uint64_t tailSize = outlineInfo.size - e->alignedConstBits;
   ++end;
+
+  SmallVector<bishengir::memory::AddressRange, 4> coveredBounds;
+  SmallVector<MemBoundListConstIter, 4> coveredIters;
+  for (auto iter = sectionStart; iter != end; ++iter) {
+    coveredBounds.push_back(
+        bishengir::memory::AddressRange{(*iter)->offset, (*iter)->extent});
+    coveredIters.push_back(iter);
+  }
+  auto splitPlan = bishengir::memory::computeSectionalSplit(
+      coveredBounds, e->bitsOffset, e->alignedConstBits, splitOutline);
+  assert(succeeded(splitPlan) && "split section must contain the entry");
+
   std::shared_ptr<MemoryBound> bound;
   SmallVector<std::shared_ptr<MemoryBound>> splitBound;
-  // split e, to get Boundbound
   if (splitOutline) {
-    // add splitBound by splitting e to section
     // Each entry part merges E with only the lifetime of the bound it covers:
     // old:    |-- bound 1: L1 --|-- bound 2: L2 --|
     // entry:        |------------ E --------|
     // result: |head |-- E + L1 -|-- E + L2 -| tail|
-    AddMemBoundInSectionalWay(e, sectionStart, end, e->bitsOffset, entryEnd,
-                              splitBound);
+    splitBound.reserve(splitPlan->entrySlices.size());
+    for (const auto &slice : splitPlan->entrySlices) {
+      BufferLifeVec life = e->bufferLifeVec;
+      life.append((*coveredIters[slice.sourceIndex])->bufferLifeVec);
+      splitBound.emplace_back(std::make_shared<MemoryBound>(
+          std::move(life), slice.offset, slice.extent, e, nextBoundMemoId++));
+    }
   } else {
     // Without sectional splitting, merge all covered lifetimes into one
     // entry bound (head and tail retain their original lifetimes):
     // old:    |-- bound 1: L1 --|-- bound 2: L2 --|
     // entry:        |------------ E --------|
     // result: |head |---- E + L1 + L2 ------| tail|
+    const auto &slice = splitPlan->entrySlices.front();
     BufferLifeVec life = e->bufferLifeVec;
     MergeBufferLife(sectionStart, end, life);
     splitBound.emplace_back(std::make_shared<MemoryBound>(
-        life, e->bitsOffset, e->alignedConstBits, e, nextBoundMemoId++));
+        std::move(life), slice.offset, slice.extent, e, nextBoundMemoId++));
   }
   assert(!splitBound.empty() && "entry must cover at least one bound");
 
   // Keep the part of the first bound before e as a head.
-  const uint64_t headSize = e->bitsOffset - firstBound->offset;
-  if (headSize > 0) {
+  if (splitPlan->head) {
     LDBG("[UpdateOutline] split head, entry=" << e->memoId << "\n");
     std::shared_ptr<MemoryBound> head = std::make_shared<MemoryBound>(
-        firstBound->bufferLifeVec, firstBound->offset, headSize,
-        firstBound->lastStorageEntry, nextBoundMemoId++);
+        firstBound->bufferLifeVec, splitPlan->head->offset,
+        splitPlan->head->extent, firstBound->lastStorageEntry,
+        nextBoundMemoId++);
     outline.insert(sectionStart, head);
   }
   // insert tail memory bound
-  if (tailSize > 0) {
+  if (splitPlan->tail) {
     bound = std::make_shared<MemoryBound>(
-        last->bufferLifeVec, last->offset + last->extent - tailSize, tailSize,
+        last->bufferLifeVec, splitPlan->tail->offset, splitPlan->tail->extent,
         last->lastStorageEntry, nextBoundMemoId++);
     end = outline.insert(end, bound);
   }
@@ -3950,8 +3975,8 @@ void MemPlan::UpdateOutline(MemBoundList &outline, PlanRecHis &his,
   // record the current plan of first split entry in his
   his.emplace_back(PlanRecord{localLevel,
                               e->childIdx,
-                              tailSize > 0,
-                              headSize > 0,
+                              splitPlan->tail.has_value(),
+                              splitPlan->head.has_value(),
                               splitBound.size(),
                               e,
                               e->alignedConstBits,
@@ -3961,43 +3986,6 @@ void MemPlan::UpdateOutline(MemBoundList &outline, PlanRecHis &his,
   e->appliedSpecLevel = localLevel;
   PlanRecord &r = his.back();
   r.replaced.splice(r.replaced.begin(), outline, sectionStart, end);
-}
-
-void MemPlan::AddMemBoundInSectionalWay(
-    StorageEntry *e, MemBoundListConstIter start, MemBoundListConstIter end,
-    uint64_t candidate, uint64_t entryEnd,
-    SmallVector<std::shared_ptr<MemoryBound>> &splitBound) const {
-  // At the bound start:
-  // old:   |------ bound 1 ------|------ bound 2 ------|
-  // entry: |---------------- e -------------|
-  // parts: |------ e part 1 -----|-- e part 2|  tail   |
-  //        ^                     ^          ^         ^
-  //        begin 1               begin 2    entryEnd  boundEnd 2
-  //                              boundEnd 1 splitEnd 2
-  //                              splitEnd 1
-  //
-  // At an interior candidate:
-  // old:   |------ bound 1 ------|------ bound 2 ------|
-  // entry:        |------------- e ---------|
-  // parts: | head |-- e part 1 --|-- e part 2|  tail   |
-  //               ^              ^          ^         ^
-  //               begin 1       begin 2    entryEnd  boundEnd 2
-  //                              boundEnd 1 splitEnd 2
-  //                              splitEnd 1
-  for (auto iter = start; iter != end; ++iter) {
-    // Each covered part retains the original bound's lifetimes.
-    BufferLifeVec life = e->bufferLifeVec;
-    life.append((*iter)->bufferLifeVec);
-    // Intersect the entry with this bound; head and tail are handled by
-    // UpdateOutline separately.
-    const uint64_t begin = std::max(candidate, (*iter)->offset);
-    const uint64_t boundEnd = (*iter)->offset + (*iter)->extent;
-    const uint64_t splitEnd = std::min(entryEnd, boundEnd);
-    if (begin >= splitEnd)
-      continue;
-    splitBound.emplace_back(std::make_shared<MemoryBound>(
-        life, begin, splitEnd - begin, e, nextBoundMemoId++));
-  }
 }
 
 inline void MemPlan::MergeBufferLife(MemBoundList::const_iterator start,
