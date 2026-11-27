@@ -2,6 +2,7 @@
 // RUN: bishengir-opt -hfusion-pack-tiling-data="pack-tiling-key=false" %s --split-input-file -allow-unregistered-dialect | FileCheck %s -check-prefix=CHECK-NOT-PACK-TILING-KEY
 // RUN: bishengir-opt -hfusion-pack-tiling-data="emit-get-tiling-struct-size-function" --split-input-file -allow-unregistered-dialect %s | FileCheck %s -check-prefix=CHECK-EMIT-GET-TILING-SIZE
 // RUN: bishengir-opt -hfusion-pack-tiling-data="include-symbols=foo0_tiling_func" %s --split-input-file -allow-unregistered-dialect | FileCheck %s -check-prefix=CHECK-INCLUDE-SYMBOL
+// RUN: bishengir-opt -hfusion-pack-tiling-data="include-symbols=foo0_tiling_func emit-get-tiling-struct-size-function=true" %s --split-input-file -allow-unregistered-dialect | FileCheck %s --check-prefix=FILTERED --implicit-check-not=foo_tiling_func1_get_tiling_struct_size_function
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 #map1 = affine_map<(d0) -> (d0)>
@@ -146,6 +147,7 @@ module {
       scf.yield %posion : tensor<?x?xf16>
     }
     // CHECK-NOT: annotation
+    // FILTERED: annotation.mark {{.*}}#hacc.tiling_function<@foo_tiling_func>
     annotation.mark %2 {hacc.tiling_function = #hacc.tiling_function<@foo_tiling_func>} : tensor<?x?xf16>
     return %2 : tensor<?x?xf16>
   }
@@ -281,6 +283,7 @@ module {
 // -----
 
 module {
+  // FILTERED: func.func @foo0_tiling_func_get_tiling_struct_size_function()
   // CHECK-INCLUDE-SYMBOL: foo0_tiling_func
   // CHECK-INCLUDE-SYMBOL: memref
   func.func @foo0_tiling_func(%arg0: tensor<?x1xf16>) -> (i64 {hacc.arg_type = #hacc.arg_type<tiling_key>},

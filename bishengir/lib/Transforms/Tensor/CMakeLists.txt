@@ -20,7 +20,9 @@ add_bishengir_library(BiShengIRGraphTransforms
   LINK_LIBS PUBLIC
   BiShengIRGraphCanonicalization
   BiShengIRHFusionTransforms
-  BiShengIRHostTiling
+  BiShengIRArithToAffine
+  BiShengIRTilingABI
+  MLIRSCFTransforms
   MLIRFuncDialect
   MLIRPass
 )

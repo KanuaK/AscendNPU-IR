@@ -31,21 +31,6 @@ add_bishengir_library(BiShengIRTilingABI
   MLIRSCFDialect
 )
 
-add_bishengir_library(BiShengIRHostTiling
-  PARTIAL_SOURCES_INTENDED
-  Tiling.cpp
-
-  DEPENDS
-  BiShengIRABITilingPassIncGen
-
-  LINK_LIBS PUBLIC
-  BiShengIRArithToAffine
-  BiShengIRGraphCanonicalization
-  BiShengIRTilingABI
-  MLIRPass
-  MLIRSCFTransforms
-)
-
 add_bishengir_library(BiShengIRWorkspaceABI
   PARTIAL_SOURCES_INTENDED
   Workspace.cpp

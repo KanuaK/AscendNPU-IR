@@ -7,7 +7,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Target/ABI/Tiling.h"
 #include "bishengir/Transforms/Bufferization/Bufferization.h"
 #include "bishengir/Transforms/Device/DataMovement.h"
 #include "bishengir/Transforms/Sync/Synchronization.h"
@@ -111,20 +110,31 @@ TEST(Bufferization, LoopCopiesPrecedeVectorFunctionInlining) {
   }
 }
 
-TEST(GraphTiling, FusionAndHostPackingHaveIndependentInputs) {
+TEST(GraphTiling, KernelFormationPassesRespectFusionLimit) {
   OpPassManager formation("builtin.module", OpPassManager::Nesting::Implicit);
   bishengir::tensor::addKernelFormation(formation, {3, true});
   expectInOrder(pipeline(formation),
                 {"hfusion-fuse-ops", "max-horizontal-fusion-size=3",
                  "hfusion-outline-single-op"});
+}
+
+TEST(GraphTiling, PackingFollowsSchedulingAndPrecedesHostWrapping) {
   for (bool multi : {false, true}) {
     OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
-    bishengir::abi::addTilingDataPacking(pm, multi);
+    bishengir::tensor::GraphTilingOptions options;
+    options.enableMultiKernel = multi;
+    bishengir::tensor::addGraphTiling(pm, options);
     expectInOrder(pipeline(pm),
-                  {"hfusion-constantize-tiling-data",
+                  {"hfusion-auto-schedule", "hfusion-constantize-tiling-data",
                    "hfusion-pack-tiling-data",
                    multi ? "emit-get-tiling-struct-size-function=false"
                          : "emit-get-tiling-struct-size-function=true"});
+    auto text = pipeline(pm);
+    if (multi)
+      EXPECT_EQ(text.find("hfusion-wrap-host-func"), std::string::npos);
+    else
+      expectInOrder(text,
+                    {"hfusion-pack-tiling-data", "hfusion-wrap-host-func"});
   }
 }
 } // namespace

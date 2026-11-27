@@ -10,7 +10,6 @@ target_link_libraries(BiShengIRStageBuilderTests PRIVATE
   BiShengIRDeviceMovement
   BiShengIRDeviceSynchronization
   BiShengIRGraphTransforms
-  BiShengIRHostTiling
   MLIRPass
 )
 add_subdirectory(Memory)

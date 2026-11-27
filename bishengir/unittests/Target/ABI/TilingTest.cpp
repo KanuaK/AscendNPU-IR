@@ -128,6 +128,11 @@ TEST_F(TilingABI, ConstantTilingDataUsesEachCallersOwnArgumentPosition) {
         %r = arith.addi %key, %data : i64
         return %r : i64
       }
+      func.func @forward_and_use(%key: i64, %host_data: i64) -> i64 {
+        %r = func.call @kernel(%key, %host_data) : (i64, i64) -> i64
+        %v = arith.addi %r, %host_data : i64
+        return %v : i64
+      }
       func.func @left(%key: i64, %data: i64) -> i64 {
         %r = func.call @kernel(%key, %data) : (i64, i64) -> i64
         return %r : i64
@@ -155,6 +160,12 @@ TEST_F(TilingABI, ConstantTilingDataUsesEachCallersOwnArgumentPosition) {
       (*adds.begin()).getRhs().getDefiningOp<arith::ConstantIntOp>();
   ASSERT_TRUE(hostConstant);
   EXPECT_EQ(hostConstant.value(), 37);
+  auto live = module->lookupSymbol<func::FuncOp>("forward_and_use");
+  ASSERT_TRUE(live);
+  ASSERT_EQ(live.getNumArguments(), 2u);
+  auto uses = live.getOps<arith::AddIOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(uses));
+  EXPECT_EQ((*uses.begin()).getRhs(), live.getArgument(1));
   for (StringRef name : {"left", "right"}) {
     auto fn = module->lookupSymbol<func::FuncOp>(name);
     ASSERT_TRUE(fn);

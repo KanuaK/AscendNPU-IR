@@ -477,6 +477,19 @@ private:
         return callSite.emitOpError("missing tiling slot for removed operand ")
                << idx;
       unsigned position = arg.getArgNumber();
+      // An ordinary Host argument can also be used for unrelated arithmetic.
+      // An isolated forwarded argument is dead once the call operand is gone.
+      // Only an explicitly marked tiling argument can specialize other uses.
+      if (!hacc::utils::isTilingArg(caller, position) &&
+          !llvm::all_of(arg.getUses(), [&](OpOperand &use) {
+            auto other = dyn_cast<func::CallOp>(use.getOwner());
+            if (!other || other.getCalleeAttr() != callSite.getCalleeAttr())
+              return false;
+            auto otherSlot = calleeInfo.find(use.getOperandNumber());
+            return otherSlot != calleeInfo.end() &&
+                   otherSlot->second == slot->second;
+          }))
+        continue;
       auto [entry, inserted] = callerInfo.try_emplace(position, slot->second);
       if (!inserted && entry->second != slot->second)
         return callSite.emitOpError(

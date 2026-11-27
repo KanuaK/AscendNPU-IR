@@ -16,9 +16,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Transforms/Tensor/KernelTransforms.h"
+#include "bishengir/Conversion/ArithToAffine/ArithToAffine.h"
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"
 #include "bishengir/Target/ABI/Tiling.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
 
 using namespace mlir;
@@ -80,7 +82,21 @@ void bishengir::tensor::addGraphTiling(OpPassManager &pm,
         pm, bishengir::tensor::GraphPhase::AfterTiling);
     pm.nest<func::FuncOp>().addPass(createReorderOpsByBFS());
   }
-  bishengir::abi::addTilingDataPacking(pm, options.enableMultiKernel);
+  pm.addPass(bishengir::abi::createConstantizeTilingDataPass());
+  bishengir::tensor::addGraphCanonicalization(
+      pm, bishengir::tensor::GraphPhase::AfterTiling);
+  bishengir::abi::PackTilingDataOptions packOptions;
+  packOptions.emitGetTilingStructSizeFunction = !options.enableMultiKernel;
+  packOptions.packTilingKey = false;
+  pm.addPass(bishengir::abi::createPackTilingDataPass(packOptions));
+  // Packing changes return values and loop bounds. Clean up the graph before
+  // outlining the Host entry.
+  pm.addPass(createArithToAffineConversionPass());
+  bishengir::tensor::addGraphCanonicalization(
+      pm, bishengir::tensor::GraphPhase::AfterTiling);
+  pm.addPass(createSCFForLoopCanonicalizationPass());
+  bishengir::tensor::addGraphCanonicalization(
+      pm, bishengir::tensor::GraphPhase::AfterTiling);
   if (!options.enableMultiKernel) {
     WrapHostFuncOptions wrapOptions{/*removeUnusedArguments=*/true};
     pm.addPass(createWrapHostFuncPass(wrapOptions));

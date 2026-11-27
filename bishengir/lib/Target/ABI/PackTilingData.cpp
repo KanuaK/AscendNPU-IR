@@ -347,10 +347,9 @@ public:
     }
 
     // Erase dead and empty tiling function
-    bishengir::DeadFunctionEliminationOptions dfeOptions;
-    dfeOptions.filterFn = [](FunctionOpInterface funcLike) {
+    auto removeEmptyTiling = [&](FunctionOpInterface funcLike) {
       auto funcOp = dyn_cast<func::FuncOp>(funcLike.getOperation());
-      if (!funcOp)
+      if (!funcOp || !isIncluded(funcOp.getSymNameAttr()))
         return false;
 
       if (!hacc::utils::isHost(funcOp))
@@ -362,7 +361,7 @@ public:
 
       return isEmptyTilingFunc(funcOp);
     };
-    bishengir::eliminateDeadFunctions(mod, dfeOptions);
+    bishengir::eliminateDeadFunctions(mod, {removeEmptyTiling});
   }
 
 private:
@@ -384,8 +383,11 @@ private:
   // Functions for collecting information.
   //===--------------------------------------------------------------------===//
 
+  bool isIncluded(StringAttr name) const {
+    return includeSymbolSet.empty() || includeSymbolSet.contains(name);
+  }
+
   LogicalResult collectTilingFuncInfo(ModuleOp mod) {
-    bool applyToAll = includeSymbolSet.empty();
 
     // Collect all tiling func info
     llvm::DenseSet<StringRef> emptyTilingFuncNames;
@@ -396,6 +398,8 @@ private:
           *maybeHostFuncType != hacc::HostFuncType::kTilingFunction)
         return WalkResult::skip();
 
+      if (!isIncluded(funcOp.getSymNameAttr()))
+        return WalkResult::skip();
       TilingFuncInfo &tilingFuncInfo = tilingFuncInfos[funcOp.getSymName()];
       tilingFuncInfo.tilingFuncName = funcOp.getSymName();
 
@@ -413,9 +417,6 @@ private:
 
       if (failed(tiling::verifyTilingFunc(funcOp)))
         return WalkResult::interrupt();
-
-      if (!applyToAll && !includeSymbolSet.contains(funcOp.getSymNameAttr()))
-        return WalkResult::skip();
 
       tilingFuncInfo.needPackTiling = true;
       // If size of the tiling struct is determined by the number of return
@@ -439,6 +440,8 @@ private:
         return WalkResult::skip();
 
       auto tilingFuncName = tilingFuncAttr.getFuncNameStr();
+      if (!isIncluded(StringAttr::get(&getContext(), tilingFuncName)))
+        return WalkResult::skip();
       tilingFuncToDeviceFuncs[tilingFuncName].push_back(deviceFunc);
 
       if (!emptyTilingFuncNames.contains(tilingFuncName))
@@ -492,7 +495,8 @@ private:
       }
 
       auto tilingFuncName = tilingFuncAttr.getFuncNameStr();
-      if (!tilingFuncInfos.contains(tilingFuncName))
+      auto info = tilingFuncInfos.find(tilingFuncName);
+      if (info == tilingFuncInfos.end() || !info->second.needPackTiling)
         return WalkResult::skip();
 
       auto maybeTilingCaseSwitch =
