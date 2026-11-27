@@ -11,6 +11,7 @@
 #include "bishengir/Conversion/ToHIVM/Utils.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/BlockSyncPolicy.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -92,9 +93,15 @@ static LogicalResult runDeviceConversion(Operation *rootOp,
     addInputPatterns(patterns, target, mapping);
   if (failed(applyPartialConversion(rootOp, target, std::move(patterns))))
     return failure();
-  rootOp->walk([options](func::FuncOp funcOp) {
+  auto status = rootOp->walk([options](func::FuncOp funcOp) {
     if (hacc::utils::isHost(funcOp))
-      return;
+      return WalkResult::advance();
+    auto syncAtUsers = hivm::syncAtComputeUsers(funcOp);
+    if (failed(syncAtUsers))
+      return WalkResult::interrupt();
+    if (*syncAtUsers)
+      funcOp->setAttr(hivm::kSyncAtComputeUsers,
+                      UnitAttr::get(funcOp.getContext()));
     if (options.enableUbufSaving) {
       funcOp->setAttr(hivm::EnableSavingUbAttr::name,
                       UnitAttr::get(funcOp.getContext()));
@@ -103,7 +110,10 @@ static LogicalResult runDeviceConversion(Operation *rootOp,
       funcOp->setAttr(hivm::DisableSizeAlignForCastAttr::name,
                       UnitAttr::get(funcOp.getContext()));
     }
+    return WalkResult::advance();
   });
+  if (status.wasInterrupted())
+    return failure();
 
   rootOp->walk([](hivm::MmadL1Op op) {
     if (op.getNumResults() == 0)
@@ -153,6 +163,7 @@ public:
     return "Map standard Linalg computation to Ascend device operations";
   }
   void getDependentDialects(DialectRegistry &registry) const final {
+    hacc::func_ext::registerHACCDialectExtension(registry);
     registry.insert<hivm::HIVMDialect, annotation::AnnotationDialect,
                     affine::AffineDialect, arith::ArithDialect, scf::SCFDialect,
                     math::MathDialect, memref::MemRefDialect,

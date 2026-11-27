@@ -1,4 +1,5 @@
 // RUN: bishengir-opt %s -hivm-inject-block-sync -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: sed 's/hfusion.fusion_kind = #hfusion.fusion_kind<SHALLOW_CV>/hivm.sync_at_compute_users/g' %s | bishengir-opt -hivm-inject-block-sync -split-input-file -verify-diagnostics | FileCheck %s
 
 module {
   // CHECK-LABEL: func.func @matmul_add_mul

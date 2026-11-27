@@ -52,12 +52,16 @@ namespace utils {
 //===----------------------------------------------------------------------===//
 constexpr const static uint64_t kBitsInByte = 8;
 
-bool isHost(Operation *func) {
-  auto haccFunction = dyn_cast_if_present<hacc::HACCFunction>(func);
-  if (!haccFunction)
+bool isHost(Operation *operation) {
+  if (auto model = dyn_cast_if_present<hacc::HACCFunction>(operation))
+    return model.isHost();
+  // Low-level conversion clients can operate on parsed functions before a
+  // pass manager installs their HACC external model.
+  if (!isa_and_nonnull<func::FuncOp, LLVM::LLVMFuncOp>(operation))
     return false;
-
-  return haccFunction.isHost();
+  auto kind =
+      operation->getAttrOfType<HACCFuncTypeAttr>(HACCFuncTypeAttr::name);
+  return kind && kind.getFunctionKind() == HACCFuncType::HOST;
 }
 
 bool isDevice(Operation *func) {

@@ -27,6 +27,7 @@
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Conversion/ToHIVM/Utils.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
+#include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
@@ -61,6 +62,11 @@ struct ConvertHFusionToHIVMPass
     : public impl::ConvertHFusionToHIVMBase<ConvertHFusionToHIVMPass> {
 public:
   using Base::Base;
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    Base::getDependentDialects(registry);
+    hacc::func_ext::registerHACCDialectExtension(registry);
+  }
 
   void runOnOperation() override {
     bishengir::DeviceConversionOptions options;

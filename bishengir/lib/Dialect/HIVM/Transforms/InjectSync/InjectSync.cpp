@@ -93,8 +93,8 @@ void InjectSyncAnalysis::InjectSetWaitPipeMPipeMTE1ForAllMmadL1() {
   });
 }
 
-void InjectSyncAnalysis::AutoInjectSync(bool enableUnitFlag,
-                                        bool assumeAliveLoops) {
+LogicalResult InjectSyncAnalysis::AutoInjectSync(bool enableUnitFlag,
+                                                 bool assumeAliveLoops) {
   MemoryDependentAnalyzer memAnalyzer;
   SyncIRs syncIR;
   SyncOperations syncOperations;
@@ -102,13 +102,14 @@ void InjectSyncAnalysis::AutoInjectSync(bool enableUnitFlag,
 
   IRTranslator trans(syncIR, memAnalyzer, buffer2MemInfoMap, func_,
                      SyncAnalysisMode::NORMALSYNC);
-  trans.Build();
+  if (failed(trans.Build()))
+    return failure();
   LLVM_DEBUG(llvm::dbgs() << "IRTranslator\n");
   LLVM_DEBUG(SyncDebug(syncIR).PrintSyncIr());
 
   // Single instruction or no instruction, no need to insert synchronization.
   if (syncIR.size() <= 1) {
-    return;
+    return success();
   }
 
   SyncAnalyzer syncAnalyzer(syncIR, memAnalyzer, syncOperations, func_,
@@ -138,6 +139,7 @@ void InjectSyncAnalysis::AutoInjectSync(bool enableUnitFlag,
   syncCodegen.Build();
   LLVM_DEBUG(llvm::dbgs() << "SyncCodegen\n");
   LLVM_DEBUG(SyncDebug(syncIR).PrintSyncIr());
+  return success();
 }
 
 namespace {
@@ -184,7 +186,9 @@ void InjectSyncPass::runOnOperation() {
   if (syncMode == SyncMode::BARRIERALL) {
     injectsyncAnalysis.InjectSyncAll();
   } else if (syncMode == SyncMode::NORMAL) {
-    injectsyncAnalysis.AutoInjectSync(enableUnitFlag, assumeAliveLoops);
+    if (failed(injectsyncAnalysis.AutoInjectSync(enableUnitFlag,
+                                                 assumeAliveLoops)))
+      return signalPassFailure();
     IRRewriter rewriter(func.getContext());
     insertPingPongSignal(func, rewriter);
   } else {

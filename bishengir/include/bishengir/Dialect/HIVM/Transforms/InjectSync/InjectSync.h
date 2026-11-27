@@ -44,7 +44,7 @@ public:
   void InjectSetWaitPipeMPipeMTE1ForAllMmadL1();
 
   /// Inject auto sync.
-  void AutoInjectSync(bool enableUnitFlag, bool assumeAliveLoops);
+  LogicalResult AutoInjectSync(bool enableUnitFlag, bool assumeAliveLoops);
 
 private:
   func::FuncOp func_;

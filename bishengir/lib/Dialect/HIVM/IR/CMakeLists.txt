@@ -68,6 +68,7 @@ add_bishengir_dialect_library(BiShengIRHIVMDialect
   HIVMDialectExtension.cpp
   HIVMDMAOps.cpp
   HIVMImpl.cpp
+  BlockSyncPolicy.cpp
   HIVMInterfaces.cpp
   HIVMIntrinOps.cpp
   ${HIVM_CONTRACT}
@@ -121,6 +122,7 @@ add_bishengir_dialect_library(BiShengIRHIVMDialect
   MLIRArithUtils
   MLIRDataLayoutInterfaces
   MLIRDestinationStyleOpInterface
+  MLIRFuncDialect
   MLIRLinalgDialect
   MLIRLLVMDialect
   MLIRMathDialect

@@ -14,6 +14,7 @@
 #include "bishengir/Compat/HFusion/CompilerInterfaces.h"
 #include "bishengir/Compat/HFusion/DeviceMapping.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
+#include "bishengir/Dialect/HIVM/IR/BlockSyncPolicy.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 
@@ -73,6 +74,27 @@ LogicalResult runMixedMapping(ModuleOp module,
   bishengir::populateLinalgToHIVM(patterns, target, options);
   bishengir::compat::populateHFusionToHIVM(patterns, target, options);
   return applyPartialConversion(module, target, std::move(patterns));
+}
+
+TEST(ToHIVMMixedCompatDeviceMappingTest,
+     LegacyFusionExportsExactDeviceSyncSemantics) {
+  DialectRegistry registry;
+  registerMixedDialects(registry);
+  bishengir::compat::registerHFusionCompilerInterfaces(registry);
+  MLIRContext context(registry);
+  auto module = parseModule(context, R"mlir(
+    func.func @direct() attributes {hfusion.fusion_kind = #hfusion.fusion_kind<SHALLOW_CV>} { return }
+    func.func @workspace() attributes {hfusion.fusion_kind = #hfusion.fusion_kind<MIX_CV>} { return }
+    func.func @other() attributes {test.unrelated = #hfusion.fusion_kind<SHALLOW_CV>} { return }
+  )mlir");
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(bishengir::createMapToDevicePass({}));
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  for (StringRef name : {"direct", "workspace", "other"}) {
+    auto fn = module->lookupSymbol<func::FuncOp>(name);
+    EXPECT_EQ(fn->hasAttr(hivm::kSyncAtComputeUsers), name == "direct");
+  }
 }
 
 TEST(ToHIVMMixedCompatDeviceMappingTest, RegistryOwnsLegacyInputMapping) {

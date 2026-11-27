@@ -40,10 +40,10 @@ public:
   virtual ~IRTranslator() = default;
 
   /// Build entrance.
-  void Build();
+  LogicalResult Build();
 
   /// Recursive traversal to collect IR information.
-  virtual void RecursionIR(Region *region);
+  virtual LogicalResult RecursionIR(Region *region);
 
   /// Get buffer2ParentAliasBuffer.
   DenseMap<Value, Value> GetBuffer2ParentAliasBuffer() {
@@ -55,13 +55,13 @@ public:
   void UpdateKernelArgMemInfo();
 
   /// Collect information on ForOp, handle for begin inform.
-  void UpdateForOpInfo(scf::ForOp forOp);
+  LogicalResult UpdateForOpInfo(scf::ForOp forOp);
 
   /// Collect information on ForOp, handle for begin inform.
-  void UpdateWhileOpInfo(scf::WhileOp whileOp);
+  LogicalResult UpdateWhileOpInfo(scf::WhileOp whileOp);
 
   /// Collect information on IfOp, handle if begin inform.
-  void UpdateIfOpInform(scf::IfOp ifOp);
+  LogicalResult UpdateIfOpInform(scf::IfOp ifOp);
 
   /// Update BaseMemInfo for defVec and useVec.
   void UpdateDefUseVec(const SmallVector<Value> &inOutVals,

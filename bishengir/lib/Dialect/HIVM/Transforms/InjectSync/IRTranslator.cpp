@@ -30,6 +30,7 @@
 #include "mlir/IR/Value.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 #include <memory>
 
 #define DEBUG_TYPE "hivm-inject-sync"
@@ -37,11 +38,11 @@
 using namespace mlir;
 using namespace mlir::hivm;
 
-void IRTranslator::Build() {
+LogicalResult IRTranslator::Build() {
   Region &funcRegion = func_.getBody();
   UpdateKernelArgMemInfo();
   // Recursively obtaining IR information.
-  RecursionIR(&funcRegion);
+  return RecursionIR(&funcRegion);
 }
 
 static bool skippableWorkspaceArg(BlockArgument workspaceArg) {
@@ -107,21 +108,21 @@ void IRTranslator::UpdateKernelArgMemInfo() {
   }
 }
 
-void IRTranslator::RecursionIR(Region *region) {
+LogicalResult IRTranslator::RecursionIR(Region *region) {
   auto result = region->walk<WalkOrder::PreOrder>([&](Operation *op) {
     if (isa<hivm::PointerCastOp, bishengir::memref_ext::AllocWorkspaceOp>(op)) {
       if (failed(UpdateAllocLikeOpMemInfo(op))) {
         return WalkResult::interrupt();
       }
     } else if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      UpdateForOpInfo(forOp);
-      return WalkResult::skip();
+      return failed(UpdateForOpInfo(forOp)) ? WalkResult::interrupt()
+                                            : WalkResult::skip();
     } else if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
-      UpdateWhileOpInfo(whileOp);
-      return WalkResult::skip();
+      return failed(UpdateWhileOpInfo(whileOp)) ? WalkResult::interrupt()
+                                                : WalkResult::skip();
     } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
-      UpdateIfOpInform(ifOp);
-      return WalkResult::skip();
+      return failed(UpdateIfOpInform(ifOp)) ? WalkResult::interrupt()
+                                            : WalkResult::skip();
     } else if (scf::YieldOp yieldOp = dyn_cast<scf::YieldOp>(op)) {
       UpdateYieldOpInform(yieldOp);
     } else if (auto dstOp = dyn_cast<DestinationStyleOpInterface>(op)) {
@@ -148,9 +149,7 @@ void IRTranslator::RecursionIR(Region *region) {
     }
     return WalkResult::advance();
   });
-  if (result == WalkResult::interrupt()) {
-    llvm_unreachable("InjectSync Traverse IR Failed! ");
-  }
+  return failure(result.wasInterrupted());
 }
 
 bool IRTranslator::isSkippableOp(Operation *op) const {
@@ -216,14 +215,15 @@ LogicalResult IRTranslator::UpdateAllocLikeOpMemInfo(Operation *op) {
                                      std::numeric_limits<int64_t>::max());
   if (!util::isGMPointerCastOp(op)) {
     for (size_t i = 0; i < curAddress.size(); i++) {
-      if (auto constOp =
-              dyn_cast<arith::ConstantOp>(curAddress[i].getDefiningOp())) {
-        int64_t offset = cast<IntegerAttr>(constOp.getValue()).getInt();
-        int64_t offsetInBits = offset * utils::kBitsToByte;
-        baseAddresses[i] = offsetInBits;
-      } else {
+      auto constant = curAddress[i].getDefiningOp<arith::ConstantOp>();
+      if (!constant) {
         hasVariableAddress = true;
+        continue;
       }
+      int64_t offset = cast<IntegerAttr>(constant.getValue()).getInt();
+      if (llvm::MulOverflow(offset, static_cast<int64_t>(utils::kBitsToByte),
+                            baseAddresses[i]))
+        return op->emitOpError("byte offset cannot be represented in bits");
     }
   }
 
@@ -278,7 +278,7 @@ void IRTranslator::UpdateAliasBufferInfo(
   }
 }
 
-void IRTranslator::UpdateForOpInfo(scf::ForOp forOp) {
+LogicalResult IRTranslator::UpdateForOpInfo(scf::ForOp forOp) {
   auto forBeginElement =
       std::make_unique<LoopInstanceElement>(index, index, index);
   forBeginElement->elementOp = forOp.getOperation();
@@ -289,16 +289,18 @@ void IRTranslator::UpdateForOpInfo(scf::ForOp forOp) {
   auto *forBeginPtr = dyn_cast<LoopInstanceElement>(forElement.get());
   assert(forBeginPtr != nullptr);
   UpdateForInitArgsAliasInfo(forOp);
-  RecursionIR(&forOp.getRegion());
+  if (failed(RecursionIR(&forOp.getRegion())))
+    return failure();
   forBeginPtr->endId = index;
   auto forEnd = forBeginPtr->CloneFor(KindOfLoop::LOOP_END);
   forEnd->elementOp = forOp.getOperation();
   syncIR.emplace_back(std::move(forEnd));
   index++;
   assert(syncIR.size() == index && "Sync IR Construction failed.");
+  return success();
 }
 
-void IRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp) {
+LogicalResult IRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp) {
   auto loopBeginElement =
       std::make_unique<LoopInstanceElement>(index, index, index);
   loopBeginElement->elementOp = whileOp.getOperation();
@@ -309,8 +311,10 @@ void IRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp) {
   auto *loopBeginPtr = dyn_cast<LoopInstanceElement>(loopElement.get());
   assert(loopBeginPtr != nullptr);
   UpdateWhileInitArgsAliasInfo(whileOp);
-  RecursionIR(&whileOp.getBefore());
-  RecursionIR(&whileOp.getAfter());
+  if (failed(RecursionIR(&whileOp.getBefore())))
+    return failure();
+  if (failed(RecursionIR(&whileOp.getAfter())))
+    return failure();
   UpdateWhileResultAliasInfo(whileOp);
   loopBeginPtr->endId = index;
   auto forEnd = loopBeginPtr->CloneFor(KindOfLoop::LOOP_END);
@@ -318,6 +322,7 @@ void IRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp) {
   syncIR.emplace_back(std::move(forEnd));
   index++;
   assert(syncIR.size() == index && "Sync IR Construction failed.");
+  return success();
 }
 
 void IRTranslator::UpdateForInitArgsAliasInfo(scf::ForOp forOp) {
@@ -366,7 +371,7 @@ void IRTranslator::InsertPlaceHolderInst(InstanceElement *parentScope) {
   assert(syncIR.size() == index && "Sync IR Construction failed.");
 }
 
-void IRTranslator::UpdateIfOpInform(scf::IfOp ifOp) {
+LogicalResult IRTranslator::UpdateIfOpInform(scf::IfOp ifOp) {
   auto ifBeginElement = std::make_unique<BranchInstanceElement>(
       index, index, KindOfBranch::IF_BEGIN);
   ifBeginElement->elementOp = ifOp.getOperation();
@@ -375,7 +380,8 @@ void IRTranslator::UpdateIfOpInform(scf::IfOp ifOp) {
   index++;
   assert(syncIR.size() == index && "Sync IR Construction failed.");
 
-  RecursionIR(&ifOp.getThenRegion());
+  if (failed(RecursionIR(&ifOp.getThenRegion())))
+    return failure();
   InsertPlaceHolderInst(ifPtr);
   ifPtr->branchId = index;
 
@@ -388,7 +394,8 @@ void IRTranslator::UpdateIfOpInform(scf::IfOp ifOp) {
     index++;
     assert(syncIR.size() == index && "Sync IR Construction failed.");
 
-    RecursionIR(&ifOp.getElseRegion());
+    if (failed(RecursionIR(&ifOp.getElseRegion())))
+      return failure();
     InsertPlaceHolderInst(elsePtr);
     elsePtr->endId = index;
   }
@@ -398,6 +405,7 @@ void IRTranslator::UpdateIfOpInform(scf::IfOp ifOp) {
   syncIR.emplace_back(std::move(ifEndElement));
   index++;
   assert(syncIR.size() == index && "Sync IR Construction failed.");
+  return success();
 }
 
 void IRTranslator::UpdateYieldOpInform(scf::YieldOp yieldOp) {

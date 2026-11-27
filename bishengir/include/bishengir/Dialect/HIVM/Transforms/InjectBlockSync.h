@@ -29,11 +29,11 @@ class InjectBlockSyncAnalysis {
 public:
   InjectBlockSyncAnalysis(func::FuncOp func) : func_(func) {}
 
-  /// Inject Shallow block sync.
-  void InjectBlockShallowSync();
+  /// Synchronize users of individual matmul and outlined compute calls.
+  LogicalResult InjectBlockShallowSync();
 
   /// Inject MixCV block sync.
-  void InjectBlockMixSync(bool assumeAliveLoops);
+  LogicalResult InjectBlockMixSync(bool assumeAliveLoops);
 
   /// Inject all block sync.
   void InjectAllBlockSync();
@@ -84,10 +84,10 @@ public:
   ~SyncBlockIRTranslator() = default;
 
   /// Build entrance.
-  void SyncBlockBuild();
+  LogicalResult SyncBlockBuild();
 
   /// Recursive traversal to collect IR information.
-  void RecursionIR(Region *region) override;
+  LogicalResult RecursionIR(Region *region) override;
 
 private:
   /// Collect information on YieldOp, handle if yield and for yield.

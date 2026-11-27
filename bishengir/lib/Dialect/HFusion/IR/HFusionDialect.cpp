@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "bishengir/Config/bishengir-config.h"
+#include "bishengir/Dialect/HIVM/IR/BlockSyncPolicy.h"
 
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
@@ -29,7 +30,25 @@
 #define GET_ATTRDEF_CLASSES
 #include "bishengir/Dialect/HFusion/IR/HFusionAttrs.cpp.inc"
 
+namespace {
+class HFusionBlockSyncPolicy final
+    : public mlir::hivm::BlockSyncPolicyDialectInterface {
+public:
+  using BlockSyncPolicyDialectInterface::BlockSyncPolicyDialectInterface;
+
+  bool
+  requestsSyncAtComputeUsers(mlir::NamedAttribute attribute) const override {
+    using namespace mlir::hfusion;
+    if (attribute.getName() != FusionKindAttr::name)
+      return false;
+    auto kind = mlir::dyn_cast<FusionKindAttr>(attribute.getValue());
+    return kind && kind.getFusionKind() == FusionKind::ShallowCV;
+  }
+};
+} // namespace
+
 void mlir::hfusion::HFusionDialect::initialize() {
+  addInterfaces<HFusionBlockSyncPolicy>();
   addOperations<
 #define GET_OP_LIST
 #include "bishengir/Dialect/HFusion/IR/HFusionOps.cpp.inc"

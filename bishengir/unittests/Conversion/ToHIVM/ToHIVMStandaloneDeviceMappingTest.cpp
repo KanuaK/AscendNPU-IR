@@ -12,6 +12,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
+#include "bishengir/Dialect/HIVM/IR/BlockSyncPolicy.h"
+#include "mlir/IR/Diagnostics.h"
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
@@ -79,6 +81,50 @@ LogicalResult runStandaloneMapping(ModuleOp module,
   ConversionTarget target(*module.getContext());
   bishengir::populateLinalgToHIVM(patterns, target, options);
   return applyPartialConversion(module, target, std::move(patterns));
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, RawDeviceConversionSkipsHostMetadata) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @host() attributes {hacc.function_kind = #hacc.function_kind<HOST>, hivm.sync_at_compute_users = "host-only"} { return }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(succeeded(bishengir::lowerToDevice(module->getOperation(), {})));
+  auto fn = module->lookupSymbol<func::FuncOp>("host");
+  EXPECT_TRUE(fn->getAttrOfType<StringAttr>(hivm::kSyncAtComputeUsers));
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest,
+     ComputeUserSyncIsAnExplicitDeviceContract) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, hivm::HIVMDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @direct() attributes {hivm.sync_at_compute_users} { return }
+    func.func @workspace() { return }
+    func.func @malformed() attributes {hivm.sync_at_compute_users = "yes"} { return }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  auto direct =
+      hivm::syncAtComputeUsers(module->lookupSymbol<func::FuncOp>("direct"));
+  auto workspace =
+      hivm::syncAtComputeUsers(module->lookupSymbol<func::FuncOp>("workspace"));
+  ASSERT_TRUE(succeeded(direct) && succeeded(workspace));
+  EXPECT_TRUE(*direct);
+  EXPECT_FALSE(*workspace);
+
+  bool diagnosed = false;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic &d) {
+    diagnosed |= d.str().find("must be a unit attribute") != std::string::npos;
+    return success();
+  });
+  EXPECT_TRUE(failed(hivm::syncAtComputeUsers(
+      module->lookupSymbol<func::FuncOp>("malformed"))));
+  EXPECT_TRUE(diagnosed);
 }
 
 TEST(ToHIVMStandaloneDeviceMappingTest, StandardElementwiseAndDataMovement) {

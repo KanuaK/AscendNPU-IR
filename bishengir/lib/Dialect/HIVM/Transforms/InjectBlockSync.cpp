@@ -16,7 +16,7 @@
 //===----------------------------------------------------------------------===//
 #include "bishengir/Dialect/HIVM/Transforms/InjectBlockSync.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/BlockSyncPolicy.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/InjectSync/MoveSyncState.h"
@@ -31,6 +31,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/SymbolTable.h"
 #include "llvm/Support/Debug.h"
 #include <type_traits>
 
@@ -50,6 +51,11 @@ struct InjectBlockSyncPass
 public:
   explicit InjectBlockSyncPass(const InjectBlockSyncOptions &options)
       : InjectBlockSyncBase(options) {}
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    InjectBlockSyncBase::getDependentDialects(registry);
+    hacc::func_ext::registerHACCDialectExtension(registry);
+  }
 
   void runOnOperation() override;
 
@@ -115,9 +121,11 @@ InjectBlockSyncAnalysis::queryCoreType(Operation *op) {
   if (tCoreTypeAttr) {
     return tCoreTypeAttr.getTcoretype();
   }
-  auto module = op->getBlock()->getParent()->getParentOfType<ModuleOp>();
   if (auto callOp = dyn_cast<func::CallOp>(op)) {
-    Operation *dstFunc = module.lookupSymbol(callOp.getCallee());
+    auto dstFunc = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+        callOp, callOp.getCalleeAttr());
+    if (!dstFunc)
+      return std::nullopt;
     auto funcCoreType = queryFuncCoreType(dstFunc);
     if (!funcCoreType.has_value()) {
       return std::nullopt;
@@ -220,17 +228,13 @@ LogicalResult InjectBlockSyncAnalysis::injectShallowBlockSync(Operation *op) {
   return success();
 }
 
-void SyncBlockIRTranslator::SyncBlockBuild() {
-  UpdateKernelArgMemInfo();
-  Region &funcRegion = func_.getBody();
-  // Recursively obtaining IR information.
-  RecursionIR(&funcRegion);
-}
+LogicalResult SyncBlockIRTranslator::SyncBlockBuild() { return Build(); }
 
-void SyncBlockIRTranslator::RecursionIR(Region *region) {
+LogicalResult SyncBlockIRTranslator::RecursionIR(Region *region) {
   auto result = region->walk<WalkOrder::PreOrder>([&](Operation *op) {
     if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      UpdateForOpInfo(forOp);
+      if (failed(UpdateForOpInfo(forOp)))
+        return WalkResult::interrupt();
       std::unique_ptr<InstanceElement> &forEndElement = syncIR.back();
       assert(forEndElement->GetKind() == InstanceElement::KindTy::LOOP);
       auto *forPtr = dyn_cast<LoopInstanceElement>(forEndElement.get());
@@ -242,11 +246,11 @@ void SyncBlockIRTranslator::RecursionIR(Region *region) {
       }
       return WalkResult::skip();
     } else if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
-      UpdateWhileOpInfo(whileOp);
-      return WalkResult::skip();
+      return failed(UpdateWhileOpInfo(whileOp)) ? WalkResult::interrupt()
+                                                : WalkResult::skip();
     } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
-      UpdateIfOpInform(ifOp);
-      return WalkResult::skip();
+      return failed(UpdateIfOpInform(ifOp)) ? WalkResult::interrupt()
+                                            : WalkResult::skip();
     } else if (scf::YieldOp yieldOp = dyn_cast<scf::YieldOp>(op)) {
       UpdateYieldOpInform(yieldOp);
     } else if (isa<bishengir::memref_ext::AllocWorkspaceOp>(op)) {
@@ -274,9 +278,7 @@ void SyncBlockIRTranslator::RecursionIR(Region *region) {
     }
     return WalkResult::advance();
   });
-  if (result == WalkResult::interrupt()) {
-    llvm::report_fatal_error("InjectSync Traverse IR Failed! ");
-  }
+  return failure(result.wasInterrupted());
 }
 
 void SyncBlockIRTranslator::UpdateInitAndResAlias(
@@ -424,7 +426,8 @@ void InjectBlockSyncAnalysis::InjectAllBlockSync() {
   });
 }
 
-void InjectBlockSyncAnalysis::InjectBlockMixSync(bool assumeAliveLoops) {
+LogicalResult
+InjectBlockSyncAnalysis::InjectBlockMixSync(bool assumeAliveLoops) {
   MemoryDependentAnalyzer memAnalyzer;
   SyncIRs syncIR;
   SyncOperations syncOperations;
@@ -432,7 +435,8 @@ void InjectBlockSyncAnalysis::InjectBlockMixSync(bool assumeAliveLoops) {
 
   SyncBlockIRTranslator trans(syncIR, memAnalyzer, buffer2MemInfoMap, func_,
                               SyncAnalysisMode::BLOCKSYNC);
-  trans.SyncBlockBuild();
+  if (failed(trans.SyncBlockBuild()))
+    return failure();
   LLVM_DEBUG(llvm::dbgs() << "SyncBlockIRTranslator\n");
   LLVM_DEBUG(SyncDebug(syncIR).PrintSyncIr());
 
@@ -463,31 +467,22 @@ void InjectBlockSyncAnalysis::InjectBlockMixSync(bool assumeAliveLoops) {
   syncCodegen.Build();
   LLVM_DEBUG(llvm::dbgs() << "SyncCodegen\n");
   LLVM_DEBUG(SyncDebug(syncIR).PrintSyncIr());
+  return success();
 }
 
-void InjectBlockSyncAnalysis::InjectBlockShallowSync() {
-  func_.walk([&](Operation *op) {
-    auto visitStatus = success();
-    if (auto matmulOp = dyn_cast<hivm::MatmulOp>(op)) {
-      visitStatus = injectShallowBlockSync(matmulOp);
-    } else if (auto mixmatmulOp = dyn_cast<hivm::MixMatmulOp>(op)) {
-      visitStatus = injectShallowBlockSync(mixmatmulOp);
-    }
-
-    if (auto callOp = dyn_cast<func::CallOp>(op)) {
-      visitStatus = injectShallowBlockSync(callOp);
-    }
-
-    if (failed(visitStatus)) {
+LogicalResult InjectBlockSyncAnalysis::InjectBlockShallowSync() {
+  auto status = func_.walk([&](Operation *op) {
+    if (isa<hivm::MatmulOp, hivm::MixMatmulOp, func::CallOp>(op) &&
+        failed(injectShallowBlockSync(op)))
       return WalkResult::interrupt();
-    }
     return WalkResult::advance();
   });
+  return failure(status.wasInterrupted());
 }
 
 void InjectBlockSyncPass::runOnOperation() {
   func::FuncOp funcOp = getOperation();
-  if (hacc::utils::isHost(funcOp)) {
+  if (funcOp.isExternal() || hacc::utils::isHost(funcOp)) {
     return;
   }
   auto funcCoreType = queryFuncCoreType(funcOp);
@@ -498,8 +493,11 @@ void InjectBlockSyncPass::runOnOperation() {
 
   // get && set ffts base addr
   std::optional<Value> baseAddr = getFFTSBaseAddrFromFunc(funcOp);
-  assert(baseAddr.has_value() &&
-         "The mix kernel parameter must have a ffts_addr value");
+  if (!baseAddr) {
+    funcOp.emitOpError(
+        "MIX block synchronization requires an FFTS base address argument");
+    return signalPassFailure();
+  }
   insertSetFFTSBaseAddrOp(baseAddr.value());
   // If module has attribute to disable auto inject block sync, skip injection.
   auto moduleOp = funcOp->getParentOfType<ModuleOp>();
@@ -510,20 +508,22 @@ void InjectBlockSyncPass::runOnOperation() {
     return;
 
   InjectBlockSyncAnalysis injectBlockSyncAnalysis(funcOp);
-  // TODO:
-  //  refactor to implement block sync without distinguish
-  //  between shallowcv and mix cv.
-  auto fusionKind = mlir::hfusion::tryGetFusionKind(funcOp);
   if (this->blockAllSync) {
     injectBlockSyncAnalysis.InjectAllBlockSync();
-  } else if (fusionKind.has_value() &&
-             fusionKind.value() == mlir::hfusion::FusionKind::ShallowCV) {
-    injectBlockSyncAnalysis.InjectBlockShallowSync();
+    return;
+  }
+  auto syncAtUsers = hivm::syncAtComputeUsers(funcOp);
+  if (failed(syncAtUsers))
+    return signalPassFailure();
+  if (*syncAtUsers) {
+    if (failed(injectBlockSyncAnalysis.InjectBlockShallowSync()))
+      return signalPassFailure();
   } else {
     if (failed(checkWorkSpaceValidity())) {
       return signalPassFailure();
     }
-    injectBlockSyncAnalysis.InjectBlockMixSync(assumeAliveLoops);
+    if (failed(injectBlockSyncAnalysis.InjectBlockMixSync(assumeAliveLoops)))
+      return signalPassFailure();
   }
 }
 
