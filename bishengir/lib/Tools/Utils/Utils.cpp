@@ -16,7 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/Utils/Utils.h"
-#include "bishengir/Tools/RetriablePassManager/RetriablePassManager.h"
+#include "bishengir/Compiler/Retry/RetriablePassManager.h"
 #include "bishengir/Tools/bishengir-compile/Config.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -41,32 +41,10 @@ using namespace llvm;
 using namespace bishengir;
 
 namespace {
-thread_local CompileTiming *currentCompileTiming = nullptr;
-
 // When true, `execute` echoes each external command line it runs (e.g. the
 // bisheng/ccec invocations) to stderr.
 bool EchoCommandLines = false;
 } // namespace
-
-mlir::TimingScope *bishengir::getCurrentCompileTimingScope() {
-  return currentCompileTiming ? currentCompileTiming->getRootScope() : nullptr;
-}
-
-ScopedCompileTimingContext::ScopedCompileTimingContext(CompileTiming *timing)
-    : previousTiming(currentCompileTiming) {
-  currentCompileTiming = timing;
-}
-
-ScopedCompileTimingContext::~ScopedCompileTimingContext() {
-  currentCompileTiming = previousTiming;
-}
-
-CompileTiming::CompileTiming() {
-  mlir::applyDefaultTimingManagerCLOptions(manager);
-  if (manager.isEnabled())
-    rootScope = std::make_unique<mlir::TimingScope>(manager.getRootScope());
-  context = std::make_unique<ScopedCompileTimingContext>(this);
-}
 
 int ExternalToolProfiler::run(StringRef name, std::function<int()> fn) {
   std::optional<mlir::TimingScope> toolTimingScope;
@@ -417,18 +395,14 @@ std::string bishengir::getExecutablePath(const char *argv0, void *mainAddr) {
 }
 
 mlir::LogicalResult bishengir::handleDiagnostic(const mlir::Diagnostic &diag) {
-  auto &os = llvm::outs();
+  if (diag.getSeverity() != mlir::DiagnosticSeverity::Warning)
+    return mlir::failure();
+  auto &os = llvm::errs();
   auto loc = diag.getLocation();
   if (!llvm::isa<mlir::UnknownLoc>(loc)) {
     os << loc << ": ";
   }
 
-  // Handle warning.
-  if (diag.getSeverity() == mlir::DiagnosticSeverity::Warning) {
-    os << "warning: " << diag.str() << "\n";
-    return mlir::success();
-  }
-
-  // Any other severity - treat as failure.
-  return mlir::failure();
+  os << "warning: " << diag.str() << "\n";
+  return mlir::success();
 }

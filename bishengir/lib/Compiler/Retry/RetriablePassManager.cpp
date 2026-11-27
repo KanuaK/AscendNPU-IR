@@ -15,10 +15,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Tools/RetriablePassManager/RetriablePassManager.h"
+#include "bishengir/Compiler/Retry/RetriablePassManager.h"
 
+#include "bishengir/Compiler/ModuleResult.h"
+#include "bishengir/Pass/CompileTiming.h"
 #include "bishengir/Pass/PassManager.h"
-#include "bishengir/Tools/Utils/Utils.h"
 #include "bishengir/Transforms/InjectIRInstrumentation.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Verifier.h"
@@ -96,6 +97,9 @@ LogicalResult
 RetriablePassManager::runOnce(ModuleOp mod,
                               const BuildPipelineFn &buildPipeline,
                               StringRef pipelineName) {
+  if (failed(mlir::verify(mod)))
+    return mod->emitError("Verification failed before " + pipelineName + " pipeline");
+
   BiShengIRPassManager passManager(config, context,
                                    ModuleOp::getOperationName(),
                                    OpPassManager::Nesting::Implicit);
@@ -120,12 +124,12 @@ RetriablePassManager::runOnce(ModuleOp mod,
         config.getInjectIrAfter()));
   }
 
-  if (!verifyEach && failed(mlir::verify(mod)))
-    return mod->emitError("Verification failed after " + pipelineName +
-                          " pipeline\n");
-
   if (failed(passManager.run(mod)))
     return mod->emitError("Failed to run " + pipelineName.str() +
+                          " pipeline\n");
+
+  if (!verifyEach && failed(mlir::verify(mod)))
+    return mod->emitError("Verification failed after " + pipelineName +
                           " pipeline\n");
 
   return success();
@@ -143,20 +147,14 @@ LogicalResult RetriablePassManager::runWithRetry(
     OwningOpRef<ModuleOp> attempt = cast<ModuleOp>(mod->clone());
     ModuleOp attemptModule = attempt.get();
 
-    if (succeeded(runOnce(attemptModule, buildPipeline, pipelineName))) {
-      collectedDiagnostics.resize(pipelineAttemptDiagStart);
-      mod.erase();
-      mod = attemptModule;
-      attempt.release();
-      return success();
-    }
+    if (succeeded(runOnce(attemptModule, buildPipeline, pipelineName)))
+      return compiler::adoptModuleResult(mod, std::move(attempt));
 
     if (policies.empty())
       return failure();
 
-    llvm::ArrayRef<std::unique_ptr<Diagnostic>> attemptDiagnostics(
-        collectedDiagnostics.data() + pipelineAttemptDiagStart,
-        collectedDiagnostics.size() - pipelineAttemptDiagStart);
+    auto attemptDiagnostics =
+        llvm::ArrayRef(collectedDiagnostics).drop_front(pipelineAttemptDiagStart);
 
     RetryPolicy *matchedPolicy = nullptr;
     std::optional<RetryRecoveryAction> retryAction;

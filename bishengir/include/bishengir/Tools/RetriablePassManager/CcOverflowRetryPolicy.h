@@ -18,22 +18,6 @@
 #ifndef BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_CCOVERFLOWRETRYPOLICY_H
 #define BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_CCOVERFLOWRETRYPOLICY_H
 
-#include "bishengir/Tools/RetriablePassManager/OverFlowPolicyBase.h"
-
-namespace bishengir {
-
-/// Retry policy for CC (L0C) scope overflow. Register only when
-/// enable-triton-kernel-compile is true.
-class CcOverflowRetryPolicy : public OverFlowPolicyBase {
-public:
-  llvm::StringRef userVisibleRetryCause() const override { return "Cc overflow"; }
-
-protected:
-  llvm::StringRef overflowDiagnosticPattern() const override {
-    return "cc overflow";
-  }
-};
-
-} // namespace bishengir
+#include "bishengir/Compiler/Retry/CcOverflowRetryPolicy.h"
 
 #endif // BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_CCOVERFLOWRETRYPOLICY_H

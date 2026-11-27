@@ -1,4 +1,5 @@
 add_bishengir_unittest(BiShengIRCompilerInputTests
+  PARTIAL_SOURCES_INTENDED
   InputPipelineTest.cpp
   TritonBufferOriginsTest.cpp
 )
@@ -6,5 +7,16 @@ target_link_libraries(BiShengIRCompilerInputTests PRIVATE
   BiShengIRCompilerInput
   MLIRControlFlowDialect
   MLIRParser
+  MLIRPass
+)
+
+add_bishengir_unittest(BiShengIRCompilerRetryTests
+  PARTIAL_SOURCES_INTENDED
+  RetryTest.cpp
+)
+target_link_libraries(BiShengIRCompilerRetryTests PRIVATE
+  BiShengIRRetriablePassManager
+  BiShengIRCompileConfigLib
+  MLIRFuncDialect
   MLIRPass
 )

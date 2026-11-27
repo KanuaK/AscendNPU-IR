@@ -18,23 +18,6 @@
 #ifndef BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_OVERFLOWPOLICYBASE_H
 #define BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_OVERFLOWPOLICYBASE_H
 
-#include "bishengir/Tools/RetriablePassManager/RetryPolicy.h"
-
-namespace bishengir {
-
-/// Base retry policy for plan-memory scope overflow failures. Sets
-/// enable-code-motion to false first, then enable-auto-multi-buffer to false.
-/// No retry if those options are already false.
-class OverFlowPolicyBase : public RetryPolicy {
-public:
-  std::optional<RetryRecoveryAction> onFailure(
-      llvm::ArrayRef<std::unique_ptr<mlir::Diagnostic>> attemptDiagnostics,
-      BiShengIRCompileMainConfig &config) override;
-
-protected:
-  virtual llvm::StringRef overflowDiagnosticPattern() const = 0;
-};
-
-} // namespace bishengir
+#include "bishengir/Compiler/Retry/OverFlowPolicyBase.h"
 
 #endif // BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_OVERFLOWPOLICYBASE_H

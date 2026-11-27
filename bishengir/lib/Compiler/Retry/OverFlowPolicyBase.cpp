@@ -15,9 +15,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Tools/RetriablePassManager/OverFlowPolicyBase.h"
+#include "bishengir/Compiler/Retry/OverFlowPolicyBase.h"
 
-#include "bishengir/Tools/RetriablePassManager/DiagnosticUtils.h"
+#include "bishengir/Compiler/Retry/DiagnosticUtils.h"
 #include "bishengir/Tools/bishengir-compile/Config.h"
 
 using namespace mlir;

@@ -40,6 +40,7 @@
 #include "bishengir/Tools/hivmc/CompileScope.h" // CompileScope RAII owner
 #include "bishengir/Version/Version.h"
 
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/InitAllDialects.h"
 #include "mlir/InitAllExtensions.h"
 #include "mlir/InitAllPasses.h"
@@ -195,6 +196,7 @@ int main(int argc, char **argv) {
   // create context
   mlir::MLIRContext context(registry);
   context.allowUnregisteredDialects(config.getAllowUnregisteredDialects());
+  mlir::ScopedDiagnosticHandler warnings(&context, bishengir::handleDiagnostic);
 
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(std::move(file), mlir::SMLoc());
@@ -205,7 +207,7 @@ int main(int argc, char **argv) {
                  << (inputFile == "-" ? "stdin" : inputFile) << '\n';
     return EXIT_FAILURE;
   }
-  mlir::ModuleOp module = moduleRef.release();
+  mlir::ModuleOp module = *moduleRef;
 
   // ---- CompileScope: RAII owner of the true-async runtime ----
   // Native mode (default) requires libbisheng-llc.so.  Resolve the SO path
@@ -299,7 +301,7 @@ int main(int argc, char **argv) {
     return bishengir::regbase::runRegBaseCompile(module, config, originalCLArgs,
                                                  runtime);
 
-  auto res = runBiShengIRPipeline(module, config, runtime);
+  auto res = runBiShengIRPipeline(moduleRef.release(), config, runtime);
   if (failed(res)) {
     llvm::errs() << "[ERROR] Failed to run BiShengIR pipeline\n";
     return EXIT_FAILURE;

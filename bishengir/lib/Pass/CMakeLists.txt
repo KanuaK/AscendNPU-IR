@@ -1,5 +1,6 @@
 add_bishengir_library(BiShengIRPass
   PassExecutionPolicy.cpp
+  CompileTiming.cpp
   PassManager.cpp
   PassManagerOptions.cpp
 

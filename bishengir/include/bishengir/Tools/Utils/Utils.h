@@ -18,6 +18,7 @@
 #ifndef BISHENGIR_TOOLS_UTILS_UTILS_H
 #define BISHENGIR_TOOLS_UTILS_UTILS_H
 
+#include "bishengir/Pass/CompileTiming.h"
 #include "bishengir/Tools/BiShengIRConfigBase/Config.h"
 #include "bishengir/Tools/bishengir-compile/Config.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -39,27 +40,6 @@ using IRModulePair =
 
 using IRFilePair =
     std::pair<std::unique_ptr<llvm::ToolOutputFile>, bishengir::SubCoreTarget>;
-
-struct ScopedCompileTimingContext;
-
-struct CompileTiming {
-  mlir::DefaultTimingManager manager;
-  std::unique_ptr<mlir::TimingScope> rootScope;
-  std::unique_ptr<ScopedCompileTimingContext> context;
-
-  CompileTiming();
-  mlir::TimingScope *getRootScope() const { return rootScope.get(); }
-};
-
-mlir::TimingScope *getCurrentCompileTimingScope();
-
-struct ScopedCompileTimingContext {
-  explicit ScopedCompileTimingContext(CompileTiming *timing);
-  ~ScopedCompileTimingContext();
-
-private:
-  CompileTiming *previousTiming = nullptr;
-};
 
 struct ExternalToolProfiler {
   static int run(llvm::StringRef name, std::function<int()> fn);
@@ -129,7 +109,8 @@ std::string getBiShengCompilerInstallPath();
 /// is reinterpret_cast<void*>(main). Returns empty string on failure.
 std::string getExecutablePath(const char *argv0, void *mainAddr);
 
-/// Prints a diagnostic to llvm::outs() and return a LogicalResult.
+/// Print CLI warnings to stderr. Other severities are passed to the next
+/// handler.
 mlir::LogicalResult handleDiagnostic(const mlir::Diagnostic &diag);
 
 } // namespace bishengir

@@ -1,11 +1,12 @@
 add_bishengir_library(BiShengIRRetriablePassManager
   DiagnosticUtils.cpp
+  ModuleResult.cpp
   OverFlowPolicyBase.cpp
   RetriablePassManager.cpp
   TuningRetryPolicy.cpp
 
   ADDITIONAL_HEADER_DIRS
-  ${BISHENGIR_MAIN_INCLUDE_DIR}/bishengir/Tools/RetriablePassManager
+  ${BISHENGIR_MAIN_INCLUDE_DIR}/bishengir/Compiler/Retry
 
   DEPENDS
   BiShengIROptionsIncGen

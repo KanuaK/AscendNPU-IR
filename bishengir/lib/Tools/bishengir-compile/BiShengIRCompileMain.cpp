@@ -15,23 +15,23 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Compiler/Retry/CbufOverflowRetryPolicy.h"
+#include "bishengir/Compiler/Retry/CcOverflowRetryPolicy.h"
+#include "bishengir/Compiler/Retry/RetriablePassManager.h"
+#include "bishengir/Compiler/Retry/TuningRetryPolicy.h"
+#include "bishengir/Compiler/Retry/UbOverflowRetryPolicy.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Tools/RetriablePassManager/CbufOverflowRetryPolicy.h"
-#include "bishengir/Tools/RetriablePassManager/CcOverflowRetryPolicy.h"
-#include "bishengir/Tools/RetriablePassManager/RetriablePassManager.h"
-#include "bishengir/Tools/RetriablePassManager/TuningRetryPolicy.h"
-#include "bishengir/Tools/RetriablePassManager/UbOverflowRetryPolicy.h"
 #include "bishengir/Tools/Utils/AuxBitcodePaths.h"
 #include "bishengir/Tools/Utils/Utils.h"
 #include "bishengir/Tools/bishengir-compile/BiShengIRCompile.h"
 #include "bishengir/Tools/bishengir-compile/PassPipeline.h"
 #include "bishengir/Tools/hivmc/BishengAsyncRuntime.h"
 #include "bishengir/Tools/hivmc/Config.h"
-#include "bishengir/Tools/hivmc/Utility.h"
-#include "bishengir/Version/Version.h"
 #include "bishengir/Tools/hivmc/HIVMC.h"
 #include "bishengir/Tools/hivmc/HIVMCA3.h"
+#include "bishengir/Tools/hivmc/Utility.h"
+#include "bishengir/Version/Version.h"
 
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/FileUtilities.h"
@@ -294,6 +294,7 @@ FailureOr<OwningModuleRef>
 bishengir::runBiShengIRPipeline(ModuleOp mod,
                                 BiShengIRCompileMainConfig config,
                                 BishengAsyncRuntime *runtime) {
+  OwningModuleRef owned(mod);
   MLIRContext *ctx = mod->getContext();
   mlir::DiagnosticEngine &diagEngine = ctx->getDiagEngine();
   std::vector<std::unique_ptr<Diagnostic>> collectedDiagnostics;
@@ -359,16 +360,13 @@ bishengir::runBiShengIRPipeline(ModuleOp mod,
 
   // Restore to the default handler.
   diagEngine.eraseHandler(handlerID);
-  for (auto &diag : llvm::reverse(collectedDiagnostics)) {
-    [[maybe_unused]] auto res = handleDiagnostic(*diag);
-  }
+  for (auto &diag : collectedDiagnostics)
+    if (!hirCompileSuccess || diag->getSeverity() != DiagnosticSeverity::Error)
+      diagEngine.emit(std::move(*diag));
 
   if (!hirCompileSuccess) {
     RetriablePassManager::emitFallbackSummary(retriablePipelineFallbacks,
                                               /*compilationSucceeded=*/false);
-    for (auto &diag : llvm::reverse(collectedDiagnostics)) {
-      diagEngine.emit(std::move(*diag));
-    }
     if (runtime)
       runtime->emitEvent("MAIN", "compile_scope", "end", "fail");
     return failure();
@@ -394,7 +392,7 @@ bishengir::runBiShengIRPipeline(ModuleOp mod,
 
     if (runtime)
       runtime->emitEvent("MAIN", "compile_scope", "end");
-    return OwningModuleRef(mod);
+    return owned;
   }
   // Add bitcode path attributes from ../lib/*.bc to ModuleOp before hivmc.
   addBitcodeAttrsToModule(mod, config.getExecutablePath(), config);
@@ -427,5 +425,5 @@ bishengir::runBiShengIRPipeline(ModuleOp mod,
   // scope exit.  Emit the compile_scope end marker here for trace clarity.
   if (runtime)
     runtime->emitEvent("MAIN", "compile_scope", "end");
-  return OwningModuleRef(mod);
+  return owned;
 }

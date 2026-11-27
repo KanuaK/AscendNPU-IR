@@ -42,6 +42,7 @@ add_bishengir_library(BiShengIRRegBaseCompileLib
   ${extension_libs}
   BiShengIRCompileConfigLib
   BiShengIRCompilerInput
+  BiShengIRRetriablePassManager
   BiShengIRHACCPipelines
   BiShengIRHFusionDialect
   BiShengIRHFusionPipelines

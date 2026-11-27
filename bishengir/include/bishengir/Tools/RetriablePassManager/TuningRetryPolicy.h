@@ -18,36 +18,6 @@
 #ifndef BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_TUNINGRETRYPOLICY_H
 #define BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_TUNINGRETRYPOLICY_H
 
-#include "bishengir/Tools/RetriablePassManager/RetryPolicy.h"
-
-namespace bishengir {
-
-/// Retry policy for HFusion max-buffer-count tuning (up to five attempts).
-/// Register only when \c enable-tuning-mode is true and
-/// \c enable-triton-kernel-compile is false.
-class TuningRetryPolicy : public RetryPolicy {
-public:
-  static constexpr int kMaxAttempts = 5;
-
-  TuningRetryPolicy();
-
-  llvm::StringRef userVisibleRetryCause() const override {
-    return "HFusion buffer tuning";
-  }
-
-  bool recordsCompileFallback() const override { return false; }
-
-  void onBeforePipelineAttempt() const override;
-
-  std::optional<RetryRecoveryAction> onFailure(
-      llvm::ArrayRef<std::unique_ptr<mlir::Diagnostic>> attemptDiagnostics,
-      BiShengIRCompileMainConfig &config) override;
-
-private:
-  int tuningRetriesUsed_ = 0;
-  bool restorePrintIrAfterFailureOnLastAttempt_ = false;
-};
-
-} // namespace bishengir
+#include "bishengir/Compiler/Retry/TuningRetryPolicy.h"
 
 #endif // BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_TUNINGRETRYPOLICY_H

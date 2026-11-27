@@ -57,6 +57,7 @@ add_bishengir_library(BiShengIRCompileLib
   ${extension_libs}
   BiShengIRCompileConfigLib
   BiShengIRCompilerInput
+  BiShengIRRetriablePassManager
   BiShengIRPass
   BiShengIRTransform
   BiShengIRToolUtils

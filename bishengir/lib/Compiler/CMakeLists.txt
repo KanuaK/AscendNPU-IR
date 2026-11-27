@@ -1,3 +1,5 @@
+add_subdirectory(Retry)
+
 add_bishengir_library(BiShengIRCompilerInput
   InputPipeline.cpp
 

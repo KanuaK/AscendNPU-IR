@@ -116,7 +116,8 @@ resolveTemplateBitcodeOptLevel(const BiShengIRCompileMainConfig &config) {
   return "O2";
 }
 
-/// Main entry point to run BiShengIR pipeline to compile module into binary.
+/// Compile a detached module, taking ownership on entry. Success returns its
+/// owner with the lowered IR. On failure the input is destroyed.
 /// \p runtime  compile-scope true-async runtime (nullptr in Process/CPU-Runner
 ///             mode; downstream compileDeviceKernel falls back to sync).
 llvm::FailureOr<OwningModuleRef>

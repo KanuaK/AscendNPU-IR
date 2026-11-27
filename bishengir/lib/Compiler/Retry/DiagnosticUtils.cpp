@@ -15,7 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Tools/RetriablePassManager/DiagnosticUtils.h"
+#include "bishengir/Compiler/Retry/DiagnosticUtils.h"
 
 #include "llvm/ADT/StringRef.h"
 

@@ -17,6 +17,7 @@
 
 #include "bishengir/Tools/bishengir-compile/PassPipeline.h"
 #include "bishengir/Compiler/InputPipeline.h"
+#include "bishengir/Compiler/ModuleResult.h"
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Dialect/HACC/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
@@ -230,19 +231,11 @@ public:
     }
 
     config.setHIVMCArgs(collectedArgs);
-    auto cloned = moduleOp.clone();
-    auto res = runBiShengIRPipeline(cloned, config);
+    auto res = runBiShengIRPipeline(moduleOp.clone(), config);
     if (failed(res))
       return signalPassFailure();
-    IRMapping mapper;
-    auto blocks =
-        llvm::map_to_vector(moduleOp.getBodyRegion().getBlocks(),
-                            [](Block &block) -> Block * { return &block; });
-    for (auto &block : blocks) {
-      block->erase();
-    }
-    res->get().getBodyRegion().cloneInto(&moduleOp.getBodyRegion(), mapper);
-    moduleOp->setAttrs(res->get()->getAttrs());
+    if (failed(compiler::adoptModuleResult(moduleOp, std::move(*res))))
+      signalPassFailure();
   }
 
 protected:

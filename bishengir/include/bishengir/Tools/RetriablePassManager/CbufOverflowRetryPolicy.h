@@ -18,24 +18,6 @@
 #ifndef BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_CBUFOVERFLOWRETRYPOLICY_H
 #define BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_CBUFOVERFLOWRETRYPOLICY_H
 
-#include "bishengir/Tools/RetriablePassManager/OverFlowPolicyBase.h"
-
-namespace bishengir {
-
-/// Retry policy for CBUF (L1) scope overflow. Register only when
-/// enable-triton-kernel-compile is true.
-class CbufOverflowRetryPolicy : public OverFlowPolicyBase {
-public:
-  llvm::StringRef userVisibleRetryCause() const override {
-    return "Cbuf overflow";
-  }
-
-protected:
-  llvm::StringRef overflowDiagnosticPattern() const override {
-    return "cbuf overflow";
-  }
-};
-
-} // namespace bishengir
+#include "bishengir/Compiler/Retry/CbufOverflowRetryPolicy.h"
 
 #endif // BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_CBUFOVERFLOWRETRYPOLICY_H

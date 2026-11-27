@@ -15,7 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Tools/RetriablePassManager/TuningRetryPolicy.h"
+#include "bishengir/Compiler/Retry/TuningRetryPolicy.h"
 
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"

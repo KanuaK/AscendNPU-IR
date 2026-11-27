@@ -26,6 +26,7 @@
 // RUN: BISHENG_BACKEND=process bishengir-compile %s --target=Ascend950PR_9579 --enable-hfusion-compile=true --enable-triton-kernel-compile --enable-auto-multi-buffer=True --enable-vf-stack-limit=false --enable-vf-merge-level=1 -o %t.out 2> %t.log ; FileCheck --check-prefix=CHECK --input-file=%t.log %s
 // RUN: BISHENG_BACKEND=process bishengir-compile %s --target=Ascend950PR_9579 --enable-hfusion-compile=true --enable-triton-kernel-compile --enable-auto-multi-buffer=True --enable-vf-stack-limit=false --enable-vf-merge-level=1 --enable-vf-stack-overflow-retry=false -o %t.off.out 2> %t.off.log ; FileCheck --check-prefix=OFF --input-file=%t.off.log %s
 // RUN: BISHENG_BACKEND=process bishengir-compile %s --target=Ascend950PR_9579 --enable-hfusion-compile=true --enable-triton-kernel-compile --enable-auto-multi-buffer=True --enable-vf-stack-limit=true --enable-vf-merge-level=1 -o %t.lim.out 2> %t.lim.log ; FileCheck --check-prefix=LIMIT --input-file=%t.lim.log %s
+// RUN: BISHENG_BACKEND=process bishengir-compile %s --target=Ascend950PR_9579 --enable-hfusion-compile=true --enable-triton-kernel-compile --enable-auto-multi-buffer=True --enable-vf-stack-limit=true --vf-fusion-mode=max-parallel --enable-tuning-mode=true --enable-vf-merge-level=1 -o %t.tuning.out 2> %t.tuning.log ; FileCheck --check-prefix=LIMIT --input-file=%t.tuning.log %s
 
 // Default (retry on): the raw backend error is visible while a retry is
 // still possible -- the failed invocation's stderr is not held back on this

@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Compiler/InputPipeline.h"
+#include "bishengir/Compiler/ModuleResult.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Pipelines/v2/TargetUtils.h"
@@ -772,7 +773,7 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     collectedDiagnostics.emplace_back(std::move(diag));
   });
 
-  bool hirCompileSuccess = false;
+  mlir::OwningOpRef<ModuleOp> winning;
   int tryTimes = 2;
   // triton compile has nothing to do with HFusion auto schedule, so we don't
   // need to tune for it.
@@ -846,7 +847,10 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
   for (int i = 0; i < tryTimes; i++) {
     LDBG("Attempt number: " << i << " with max buffer count tuning delta: "
                             << config.getHfusionMaxBufferCountTuning());
-    ModuleOp hirCompileMode = mod.clone();
+    // Drop a superseded attempt only once its successor actually starts.
+    collectedDiagnostics.clear();
+    mlir::OwningOpRef<ModuleOp> attempt(mod.clone());
+    ModuleOp hirCompileMode = *attempt;
     bool success = true;
     hasUboverflow = false;
     hasVectorizationPipelineFailure = false;
@@ -884,7 +888,6 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
           llvm::errs() << "vectorization pipeline failure";
         llvm::errs() << " detected; retrying with "
                         "enable-optimize-scalar-transfers=false.\n";
-        collectedDiagnostics.clear();
         continue;
       }
       // The pre-existing UB overflow fallback (all-op fusion plus more
@@ -894,6 +897,8 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
           (vfStackLimitRetried ||
            config.getVfFusionMode() ==
                mlir::analysis::FusionMode::MaxParallel)) {
+        if (!vfStackLimitRetried && i + 1 == tryTimes)
+          break;
         ubOverflowFallbackApplied = true;
         if (vfStackLimitRetried) {
           llvm::errs() << "[NOTE] the VF stack retry hit a UB overflow; "
@@ -906,7 +911,6 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
         config.setVfFusionMode(mlir::analysis::FusionMode::AllOp);
         // increase max buffers by 2 in HFusion auto schedule
         config.increaseHfusionMaxBufferCountTuning(2);
-        collectedDiagnostics.clear();
         continue;
       }
       LDBG("can't retry at attempt " << (i + 1) << "/" << tryTimes
@@ -931,9 +935,8 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
       verifyEarlyAuxSha(hirCompileMode, earlyAuxPaths);
 
     auto savedTemp = handleSaveTemps(hirCompileMode, config);
-    if (failed(savedTemp)) {
-      return failure();
-    }
+    if (failed(savedTemp))
+      break;
 
     auto hivmcConfig = HIVMCFromBiShengIRConfig(config, runtime);
     // Only a VF stack overflow is worth retrying with the stack limit; the
@@ -943,8 +946,7 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     if (success) {
       llvm::Error err = runHIVMCCompileA5(hirCompileMode, hivmcConfig);
       if (!err) {
-        hirCompileSuccess = true;
-        mod = hirCompileMode.clone();
+        winning = std::move(attempt);
         break;
       }
       vfStackOverflow = isVFStackOverflowError(err);
@@ -963,25 +965,35 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
   // instead of being collected again.
   diagEngine.eraseHandler(handlerID);
 
-  if (!hirCompileSuccess) {
-    for (auto &diag : llvm::reverse(collectedDiagnostics)) {
+  for (auto &diag : collectedDiagnostics)
+    if (!winning || diag.getSeverity() != DiagnosticSeverity::Error)
       diagEngine.emit(std::move(diag));
-    }
+
+  if (!winning) {
     if (runtime)
       runtime->emitEvent("MAIN", "compile_scope", "end", "fail");
     return failure();
   }
 
   if (config.shouldEnableCPURunner()) {
-    auto fileHandle = mlir::openOutputFile(config.getOutputFile());
-    assert(fileHandle != nullptr);
-    fileHandle->os() << mod << '\n';
+    std::string errorMessage;
+    auto fileHandle =
+        mlir::openOutputFile(config.getOutputFile(), &errorMessage);
+    if (!fileHandle) {
+      if (runtime)
+        runtime->emitEvent("MAIN", "compile_scope", "end", "fail");
+      return mod.emitError("failed to open CPU runner output '")
+             << config.getOutputFile() << "': " << errorMessage;
+    }
+    fileHandle->os() << *winning << '\n';
     fileHandle->keep();
-    if (runtime)
-      runtime->emitEvent("MAIN", "compile_scope", "end");
-    return success();
   }
 
+  if (failed(compiler::adoptModuleResult(mod, std::move(winning)))) {
+    if (runtime)
+      runtime->emitEvent("MAIN", "compile_scope", "end", "fail");
+    return failure();
+  }
   // Runtime drains warmup tickets + joins workers in ~CompileScope at main()
   // scope exit.  Emit the compile_scope end marker here for trace clarity;
   // the runtime object itself outlives this function.

@@ -18,32 +18,6 @@
 #ifndef BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_DIAGNOSTICUTILS_H
 #define BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_DIAGNOSTICUTILS_H
 
-#include "mlir/IR/Diagnostics.h"
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/StringRef.h"
-#include <memory>
-#include <vector>
-
-namespace bishengir {
-
-/// Returns true if diag or any attached note contains pattern
-/// (case-insensitive) in its message text.
-bool diagnosticTreeContainsOverflowMessage(const mlir::Diagnostic &diag,
-                                           llvm::StringRef pattern);
-
-/// Returns true if any diagnostic in diagnostics matches
-/// diagnosticTreeContainsOverflowMessage.
-bool diagnosticsContainOverflowMessage(
-    llvm::ArrayRef<std::unique_ptr<mlir::Diagnostic>> diagnostics,
-    llvm::StringRef pattern);
-
-/// Returns true if any diagnostic in diagnostics at or after startIndex
-/// matches diagnosticTreeContainsOverflowMessage. Used to scope checks to a
-/// single pipeline attempt when diagnostics are accumulated across retries.
-bool diagnosticsSinceContainOverflowMessage(
-    const std::vector<std::unique_ptr<mlir::Diagnostic>> &diagnostics,
-    size_t startIndex, llvm::StringRef pattern);
-
-} // namespace bishengir
+#include "bishengir/Compiler/Retry/DiagnosticUtils.h"
 
 #endif // BISHENGIR_TOOLS_RETRIABLEPASSMANAGER_DIAGNOSTICUTILS_H
