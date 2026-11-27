@@ -183,11 +183,12 @@ func.func @test_reduce_min_with_index_ops_with_index_input() {
 
 // -----
 
+// The short form of linalg.reduce puts the accumulator first in the payload.
 // CHECK-LABEL: func.func @test_reduce_min
 func.func @test_reduce_min(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
   // CHECK: %[[X:.*]] = memref.load %arg0
   // CHECK: %[[ACC:.*]] = memref.load %arg1
-  // CHECK: %[[NEXT:.*]] = arith.minnumf %[[X]], %[[ACC]]
+  // CHECK: %[[NEXT:.*]] = arith.minnumf %[[ACC]], %[[X]]
   // CHECK: memref.store %[[NEXT]], %arg1
   linalg.reduce { arith.minnumf }
     ins(%src: memref<6x4xf32>)
@@ -203,7 +204,7 @@ func.func @test_reduce_min(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
 func.func @test_reduce_max(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
   // CHECK: %[[X:.*]] = memref.load %arg0
   // CHECK: %[[ACC:.*]] = memref.load %arg1
-  // CHECK: %[[NEXT:.*]] = arith.maxnumf %[[X]], %[[ACC]]
+  // CHECK: %[[NEXT:.*]] = arith.maxnumf %[[ACC]], %[[X]]
   // CHECK: memref.store %[[NEXT]], %arg1
   linalg.reduce { arith.maxnumf }
     ins(%src: memref<6x4xf32>)
@@ -336,7 +337,7 @@ module {
 // CHECK: memref.store %arg2
 // CHECK: %[[ELEMENT:.*]] = memref.load %arg0
 // CHECK: %[[ACC:.*]] = memref.load %arg1
-// CHECK: %[[NEXT:.*]] = arith.addf %[[ELEMENT]], %[[ACC]]
+// CHECK: %[[NEXT:.*]] = arith.addf %[[ACC]], %[[ELEMENT]]
 // CHECK: memref.store %[[NEXT]], %arg1
 func.func @sum_with_intervening_write(%src: memref<6x4xf32>, %dst: memref<6xf32>, %initial: f32) {
   %c0 = arith.constant 0 : index
@@ -345,5 +346,18 @@ func.func @sum_with_intervening_write(%src: memref<6x4xf32>, %dst: memref<6xf32>
   linalg.fill ins(%zero : f32) outs(%dst : memref<6xf32>)
   memref.store %initial, %alias[%c0] : memref<?xf32>
   linalg.reduce { arith.addf } ins(%src : memref<6x4xf32>) outs(%dst : memref<6xf32>) dimensions = [1]
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @ordered_difference
+// CHECK: %[[ELT:.*]] = memref.load %arg0
+// CHECK: %[[ACC:.*]] = memref.load %arg1
+// CHECK: %[[DIFF:.*]] = arith.subf %[[ACC]], %[[ELT]]
+// CHECK: memref.store %[[DIFF]], %arg1
+func.func @ordered_difference(%src: memref<6x4xf32>, %dst: memref<6xf32>) {
+  linalg.reduce { arith.subf } ins(%src : memref<6x4xf32>)
+    outs(%dst : memref<6xf32>) dimensions = [1]
   return
 }
