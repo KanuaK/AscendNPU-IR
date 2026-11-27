@@ -63,6 +63,19 @@ def argmax_kernel(x, out, cols: tl.constexpr, block: tl.constexpr):
 
 
 @triton.jit
+def adjacent_rows_kernel(x, count, out, cols: tl.constexpr, block: tl.constexpr):
+    col = tl.program_id(0) * block + tl.arange(0, block)
+    valid = col < cols
+    previous = tl.load(x + col, mask=valid, other=0)
+    total = tl.full((block,), 0, tl.int32)
+    for row in range(1, tl.load(count)):
+        current = tl.load(x + row * cols + col, mask=valid, other=0)
+        total += previous * current
+        previous = current
+    tl.store(out + col, total, mask=valid)
+
+
+@triton.jit
 def dot_kernel(x, y, out, n: tl.constexpr, block: tl.constexpr):
     row = tl.program_id(0) * block + tl.arange(0, block)
     col = tl.program_id(1) * block + tl.arange(0, block)
@@ -110,6 +123,18 @@ def test_argmax_all_nan_returns_an_input_index():
     out = torch.empty(1, dtype=torch.int32, device="npu")
     argmax_kernel[(1,)](data, out, n, n)
     assert 0 <= out.cpu().item() < n
+
+
+def test_loop_carried_values_on_zero_and_multiple_iterations():
+    rows, cols, block = 5, 137, 128
+    x = ((torch.arange(rows * cols, dtype=torch.int32) * 7) % 19 - 9).reshape(rows, cols)
+    data = x.npu()
+    for count in (1, rows):
+        out = torch.empty(cols, dtype=torch.int32, device="npu")
+        actual_count = torch.tensor([count], dtype=torch.int32, device="npu")
+        adjacent_rows_kernel[(triton.cdiv(cols, block),)](data, actual_count, out, cols, block)
+        expected = (x[:count - 1] * x[1:count]).sum(dim=0, dtype=torch.int32)
+        torch.testing.assert_close(out.cpu(), expected)
 
 
 def test_gemm():
