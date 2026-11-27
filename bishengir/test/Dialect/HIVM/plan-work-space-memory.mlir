@@ -165,7 +165,7 @@ func.func @workspace_or_ordinary_allocation(
 // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[BASE]]]
 // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[OTHER]]]
 func.func @old_carry_read_after_write(%ws: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
-    %x: tensor<4xf32>, %n: index) -> (tensor<4xf32>, tensor<4xf32>) {
+    %x: tensor<4xf32>, %y: tensor<4xf32>, %n: index) -> (tensor<4xf32>, tensor<4xf32>) {
   %zero = arith.constant 0 : index
   %one = arith.constant 1 : index
   %seed = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
@@ -175,7 +175,7 @@ func.func @old_carry_read_after_write(%ws: memref<?xi8> {hacc.arg_type = #hacc.a
       iter_args(%carry = %initial, %prior = %x) -> (tensor<4xf32>, tensor<4xf32>) {
     %next = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
     %dst = bufferization.to_tensor %next restrict writable : memref<4xf32>
-    %written = hivm.hir.store ins(%x : tensor<4xf32>) outs(%dst : tensor<4xf32>) -> tensor<4xf32>
+    %written = hivm.hir.store ins(%y : tensor<4xf32>) outs(%dst : tensor<4xf32>) -> tensor<4xf32>
     scf.yield %written, %carry : tensor<4xf32>, tensor<4xf32>
   }
   return %selected#0, %selected#1 : tensor<4xf32>, tensor<4xf32>
@@ -189,7 +189,7 @@ func.func @old_carry_read_after_write(%ws: memref<?xi8> {hacc.arg_type = #hacc.a
 // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[BASE]]]
 // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[OTHER]]]
 func.func @initial_view_escapes(%ws: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
-    %x: tensor<4xf32>, %n: index) -> (tensor<4xf32>, tensor<4xf32>) {
+    %x: tensor<4xf32>, %y: tensor<4xf32>, %n: index) -> (tensor<4xf32>, tensor<4xf32>) {
   %zero = arith.constant 0 : index
   %one = arith.constant 1 : index
   %seed = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
@@ -199,7 +199,7 @@ func.func @initial_view_escapes(%ws: memref<?xi8> {hacc.arg_type = #hacc.arg_typ
       iter_args(%carry = %initial, %prior = %x) -> (tensor<4xf32>, tensor<4xf32>) {
     %next = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
     %dst = bufferization.to_tensor %next restrict writable : memref<4xf32>
-    %written = hivm.hir.store ins(%x : tensor<4xf32>) outs(%dst : tensor<4xf32>) -> tensor<4xf32>
+    %written = hivm.hir.store ins(%y : tensor<4xf32>) outs(%dst : tensor<4xf32>) -> tensor<4xf32>
     scf.yield %written, %prior : tensor<4xf32>, tensor<4xf32>
   }
   return %selected#0, %initial : tensor<4xf32>, tensor<4xf32>

@@ -1453,6 +1453,9 @@ void MemLivenessAnalysis::GenerateBufferLife() {
       std::unique_ptr<BufferLife> bufferLife =
           std::make_unique<BufferLife>(genBuffer);
       bufferLife->allocTime = it->first->index;
+      // A returned value or its alias can stay live through function exit;
+      // only a proven kill below may shorten that closed interval.
+      bufferLife->freeTime = linearOperation.back()->index;
       buffer2Life[genBuffer] = std::move(bufferLife);
     }
     // Time given to buffer end.
