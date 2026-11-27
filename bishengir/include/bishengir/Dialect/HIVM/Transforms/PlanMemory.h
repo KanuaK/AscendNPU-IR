@@ -484,6 +484,7 @@ private:
   /// Record entry and backedge alternatives. Returns true when iterations
   /// can carry different backing allocations.
   bool recordLoopCarriedAlias(Value argument, Value init, Value backedge);
+  void coalesceOverwrittenWorkspace(scf::ForOp loop);
 
   /// A varying carry can be read by the next iteration after the operation
   /// that last used its SSA name inside this iteration.

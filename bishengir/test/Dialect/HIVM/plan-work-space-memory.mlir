@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend910B1 -hivm-plan-memory="mem-plan-mode=global-work-space-plan" -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend910B1 -hivm-plan-memory="mem-plan-mode=global-work-space-plan" -split-input-file -verify-diagnostics | FileCheck %s --check-prefixes=CHECK,SEPARATE
+// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend910B1 -hivm-plan-memory="mem-plan-mode=global-work-space-plan enable-global-workspace-reuse=true" -split-input-file -verify-diagnostics | FileCheck %s --check-prefixes=CHECK,REUSE
 
 // -----
 module {
@@ -85,12 +86,14 @@ module {
       %arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
       %src: memref<4xi32>,
       %dst: memref<4xi32>) {
-    // CHECK: %[[C0:.*]] = arith.constant 0 : index
+    // CHECK-DAG: %[[C0:.*]] = arith.constant 0 : index
+    // SEPARATE-DAG: %[[C32:.*]] = arith.constant 32 : index
     // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[C0]]] : from memref<?xi8> to memref<4xi32>
     %ws0 = memref_ext.alloc_workspace() from %arg0 : from memref<?xi8> to memref<4xi32>
     hivm.hir.store ins(%src : memref<4xi32>) outs(%ws0 : memref<4xi32>)
     hivm.hir.load ins(%ws0 : memref<4xi32>) outs(%dst : memref<4xi32>)
-    // CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[C0]]] : from memref<?xi8> to memref<4xi32>
+    // REUSE: memref_ext.alloc_workspace() from %arg0 offset = [%[[C0]]] : from memref<?xi8> to memref<4xi32>
+    // SEPARATE: memref_ext.alloc_workspace() from %arg0 offset = [%[[C32]]] : from memref<?xi8> to memref<4xi32>
     %ws1 = memref_ext.alloc_workspace() from %arg0 : from memref<?xi8> to memref<4xi32>
     hivm.hir.store ins(%src : memref<4xi32>) outs(%ws1 : memref<4xi32>)
     hivm.hir.load ins(%ws1 : memref<4xi32>) outs(%dst : memref<4xi32>)
@@ -152,4 +155,52 @@ func.func @workspace_or_ordinary_allocation(
   }
   %result = memref.load %chosen[%zero] : memref<16xi8>
   return %result : i8
+}
+
+// -----
+
+// CHECK-LABEL: func.func @old_carry_read_after_write
+// CHECK-DAG: %[[BASE:.*]] = arith.constant 0 : index
+// CHECK-DAG: %[[OTHER:.*]] = arith.constant 32 : index
+// CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[BASE]]]
+// CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[OTHER]]]
+func.func @old_carry_read_after_write(%ws: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+    %x: tensor<4xf32>, %n: index) -> (tensor<4xf32>, tensor<4xf32>) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %seed = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
+  %view = bufferization.to_tensor %seed restrict writable : memref<4xf32>
+  %initial = hivm.hir.store ins(%x : tensor<4xf32>) outs(%view : tensor<4xf32>) -> tensor<4xf32>
+  %selected:2 = scf.for %i = %zero to %n step %one
+      iter_args(%carry = %initial, %prior = %x) -> (tensor<4xf32>, tensor<4xf32>) {
+    %next = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
+    %dst = bufferization.to_tensor %next restrict writable : memref<4xf32>
+    %written = hivm.hir.store ins(%x : tensor<4xf32>) outs(%dst : tensor<4xf32>) -> tensor<4xf32>
+    scf.yield %written, %carry : tensor<4xf32>, tensor<4xf32>
+  }
+  return %selected#0, %selected#1 : tensor<4xf32>, tensor<4xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @initial_view_escapes
+// CHECK-DAG: %[[BASE:.*]] = arith.constant 0 : index
+// CHECK-DAG: %[[OTHER:.*]] = arith.constant 32 : index
+// CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[BASE]]]
+// CHECK: memref_ext.alloc_workspace() from %arg0 offset = [%[[OTHER]]]
+func.func @initial_view_escapes(%ws: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+    %x: tensor<4xf32>, %n: index) -> (tensor<4xf32>, tensor<4xf32>) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %seed = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
+  %view = bufferization.to_tensor %seed restrict writable : memref<4xf32>
+  %initial = hivm.hir.store ins(%x : tensor<4xf32>) outs(%view : tensor<4xf32>) -> tensor<4xf32>
+  %selected:2 = scf.for %i = %zero to %n step %one
+      iter_args(%carry = %initial, %prior = %x) -> (tensor<4xf32>, tensor<4xf32>) {
+    %next = memref_ext.alloc_workspace() from %ws : from memref<?xi8> to memref<4xf32>
+    %dst = bufferization.to_tensor %next restrict writable : memref<4xf32>
+    %written = hivm.hir.store ins(%x : tensor<4xf32>) outs(%dst : tensor<4xf32>) -> tensor<4xf32>
+    scf.yield %written, %prior : tensor<4xf32>, tensor<4xf32>
+  }
+  return %selected#0, %initial : tensor<4xf32>, tensor<4xf32>
 }

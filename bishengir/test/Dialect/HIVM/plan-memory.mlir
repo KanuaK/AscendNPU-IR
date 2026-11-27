@@ -439,14 +439,15 @@ module {
     // CHECK-LABEL: func.func @vcast_inplace_1d_s2l_stride2_invalid
     func.func @vcast_inplace_1d_s2l_stride2_invalid(%arg0_gm : memref<1024xf16, strided<[2]>, #hivm.address_space<gm>>,
                                                     %vcast_gm :memref<1024xf32, strided<[2]>, #hivm.address_space<gm>>) {
+      // The source spans 2047 elements at stride two, rounded to a UB block.
       // CHECK-NOT: memref.alloc()
-      // CHECK: %[[CONST2048:.*]] = arith.constant 2048 : i64
+      // CHECK: %[[CONST4096:.*]] = arith.constant 4096 : i64
       // CHECK: %[[CONST0:.*]] = arith.constant 0 : i64
       // CHECK: %[[SRC:.*]] = hivm.hir.pointer_cast(%[[CONST0]])
       %arg0_ub = memref.alloc() : memref<1024xf16, strided<[2]>, #hivm.address_space<ub>>
       hivm.hir.load ins(%arg0_gm : memref<1024xf16, strided<[2]>, #hivm.address_space<gm>>)
                     outs(%arg0_ub : memref<1024xf16, strided<[2]>, #hivm.address_space<ub>>)
-      // CHECK: %[[DST:.*]] = hivm.hir.pointer_cast(%[[CONST2048]])
+      // CHECK: %[[DST:.*]] = hivm.hir.pointer_cast(%[[CONST4096]])
       %vcast_res_ub = memref.alloc() : memref<1024xf32, strided<[2]>, #hivm.address_space<ub>>
       // CHECK: hivm.hir.vcast ins(%[[SRC]] : memref<1024xf16, strided<[2]>, #hivm.address_space<ub>>) outs(%[[DST]] : memref<1024xf32, strided<[2]>, #hivm.address_space<ub>>)
       hivm.hir.vcast ins(%arg0_ub : memref<1024xf16, strided<[2]>, #hivm.address_space<ub>>)
@@ -484,14 +485,15 @@ module {
     // CHECK-LABEL: func.func @vcast_inplace_1d_l2s_stride2_invalid
     func.func @vcast_inplace_1d_l2s_stride2_invalid(%arg0_gm : memref<1024xf32, strided<[2]>, #hivm.address_space<gm>>,
                                                     %vcast_gm :memref<1024xf16, strided<[2]>, #hivm.address_space<gm>>) {
+      // The source spans 2047 elements at stride two, rounded to a UB block.
       // CHECK-NOT: memref.alloc()
-      // CHECK: %[[CONST4096:.*]] = arith.constant 4096 : i64
+      // CHECK: %[[CONST8192:.*]] = arith.constant 8192 : i64
       // CHECK: %[[CONST0:.*]] = arith.constant 0 : i64
       // CHECK: %[[SRC:.*]] = hivm.hir.pointer_cast(%[[CONST0]])
       %arg0_ub = memref.alloc() : memref<1024xf32, strided<[2]>, #hivm.address_space<ub>>
       hivm.hir.load ins(%arg0_gm : memref<1024xf32, strided<[2]>, #hivm.address_space<gm>>)
                     outs(%arg0_ub : memref<1024xf32, strided<[2]>, #hivm.address_space<ub>>)
-      // CHECK: %[[DST:.*]] = hivm.hir.pointer_cast(%[[CONST4096]])
+      // CHECK: %[[DST:.*]] = hivm.hir.pointer_cast(%[[CONST8192]])
       %vcast_res_ub = memref.alloc() : memref<1024xf16, strided<[2]>, #hivm.address_space<ub>>
       // CHECK: hivm.hir.vcast ins(%[[SRC]] : memref<1024xf32, strided<[2]>, #hivm.address_space<ub>>) outs(%[[DST]] : memref<1024xf16, strided<[2]>, #hivm.address_space<ub>>)
       hivm.hir.vcast ins(%arg0_ub : memref<1024xf32, strided<[2]>, #hivm.address_space<ub>>)

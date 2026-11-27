@@ -4,10 +4,11 @@
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   // CHECK-LABEL: func.func @test_matmulscale_fill_init
   // Zero fill is converted to vbrc and treated as a non-empty init (accumulate).
-  // CHECK: %[[FALSE:.*]] = arith.constant false
-  // CHECK: hivm.hir.vbrc
+  // CHECK-DAG: %[[FALSE:.*]] = arith.constant false
+  // CHECK-DAG: %[[ACC:.*]] = hivm.hir.vbrc
   // CHECK: hivm.hir.mmadmxL1
   // CHECK-SAME: %[[FALSE]]
+  // CHECK-SAME: outs(%[[ACC]]
   func.func @test_matmulscale_fill_init(
       %arg0: tensor<4x8xf8E5M2>, %arg1: tensor<8x16xf8E5M2>,
       %arg2: tensor<4x1xi8>, %arg3: tensor<16x1xi8>)

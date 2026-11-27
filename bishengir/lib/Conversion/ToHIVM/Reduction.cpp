@@ -120,14 +120,25 @@ classifyLinalgReduceCombiner(linalg::ReduceOp reduceOp, bool registerBased,
 
 // A hardware reduction starts from its own identity. A block argument or a
 // non-identity fill is observable even when a reduction dimension is empty.
-static bool hasIdentityInit(Value init, ReductionKindInfo reduction) {
+static bool hasIdentityInit(linalg::ReduceOp op, ReductionKindInfo reduction) {
+  Value init = op.getInits().front();
   if (init.getDefiningOp<tensor::EmptyOp>())
     return !reduction.maskNaNs;
+  // An SSA tensor carries its defining fill. For a mutable buffer require
+  // the full fill of this exact buffer immediately before this reduction:
+  // an intervening store (including through a view) invalidates the proof.
+  Operation *producer =
+      op.hasPureBufferSemantics() ? op->getPrevNode() : init.getDefiningOp();
   Value scalar = init;
-  if (auto fill = init.getDefiningOp<linalg::FillOp>())
+  if (auto fill = dyn_cast_if_present<linalg::FillOp>(producer)) {
+    if (op.hasPureBufferSemantics() && fill.getDpsInitOperand(0)->get() != init)
+      return false;
     scalar = fill.getDpsInputOperand(0)->get();
-  else if (auto broadcast = init.getDefiningOp<hivm::VBrcOp>())
-    scalar = broadcast.getDpsInputOperand(0)->get();
+  } else if (auto broadcast = dyn_cast_if_present<hivm::VBrcOp>(producer)) {
+    if (op.hasPureBufferSemantics() && broadcast.getDst() != init)
+      return false;
+    scalar = broadcast.getSrc();
+  }
   auto constant = scalar.getDefiningOp<arith::ConstantOp>();
   auto identity = hivm::VReduceOp::getIdentity(
       getElementTypeOrSelf(init), reduction.kind, reduction.unsignedSrc);
@@ -294,7 +305,7 @@ struct LinalgReduceOpToHIVM : public OpRewritePattern<linalg::ReduceOp> {
         rewriter.eraseOp(reduceOp);
       return success();
     }
-    if (!hasIdentityInit(inits.front(), *kindInfo) ||
+    if (!hasIdentityInit(reduceOp, *kindInfo) ||
         llvm::any_of(reduceOp.getDimensions(), [&](int64_t dim) {
           return inputType.isDynamicDim(dim);
         })) {

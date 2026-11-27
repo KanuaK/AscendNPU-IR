@@ -926,7 +926,7 @@ def SplitMixKernel : HIVMPass<"hivm-split-mix-kernel",
   }];
   let constructor = "mlir::hivm::createSplitMixKernelPass()";
   let dependentDialects = ["func::FuncDialect", "annotation::AnnotationDialect",
-                           "hacc::HACCDialect"];
+                           "hacc::HACCDialect", "hivm::HIVMDialect"];
 }
 
 def MergeSamePreloadScopes : HIVMPass<"hivm-merge-same-preload-scopes",
@@ -2135,7 +2135,7 @@ def FlattenModule : HIVMPass<"hivm-flatten-module", "ModuleOp"> {
 def V2SplitKernel : HIVMPass<"hivm-v2-split-kernel", "ModuleOp"> {
   let summary = "Split a MIX kernel on memref IR";
   let constructor = "mlir::hivm::createV2SplitKernelPass()";
-  let dependentDialects = ["arith::ArithDialect", "func::FuncDialect",
+  let dependentDialects = ["arith::ArithDialect", "func::FuncDialect", "hacc::HACCDialect",
                            "hivm::HIVMDialect", "scf::SCFDialect",
                            "scope::ScopeDialect"];
 }

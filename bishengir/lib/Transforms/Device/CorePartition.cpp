@@ -251,6 +251,7 @@ mlir::hivm::createSplitMixFunctions(func::FuncOp func) {
           << funcName << suffix;
       return failure();
     }
+  func.getContext()->loadDialect<hivm::HIVMDialect, hacc::HACCDialect>();
   if (failed(generateMixKernelDecl(func)))
     return failure();
 

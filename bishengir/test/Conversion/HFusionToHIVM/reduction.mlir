@@ -1,8 +1,12 @@
 // RUN: bishengir-opt -convert-hfusion-to-hivm %s -split-input-file -verify-diagnostics | FileCheck %s
 // RUN: bishengir-opt -convert-to-hivm-pipeline %s -split-input-file -verify-diagnostics | FileCheck %s
 
+// A hardware reduction uses its own identity. Explicitly initialize each
+// destination where this file checks direct vector instruction selection.
 // CHECK-LABEL: func.func @test_reduce_sum_ops
 func.func @test_reduce_sum_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
+  %identity = arith.constant 0.0 : f32
+  linalg.fill ins(%identity : f32) outs(%dst : memref<6xf32>)
   // CHECK: %[[expanded:.*]] = memref.expand_shape %arg1 {{\[}}[0, 1]] output_shape {{\[}}6, 1] : memref<6xf32> into memref<6x1xf32>
   // CHECK: hivm.hir.vreduce <sum> ins(%arg0 : memref<6x4xf32>) outs(%[[expanded]] : memref<6x1xf32>) reduce_dims = [1]
   linalg.reduce { arith.addf }
@@ -16,6 +20,8 @@ func.func @test_reduce_sum_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
 
 // CHECK-LABEL: func.func @test_reduce_prod_ops
 func.func @test_reduce_prod_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
+  %identity = arith.constant 1.0 : f32
+  linalg.fill ins(%identity : f32) outs(%dst : memref<6xf32>)
   // CHECK: memref.expand_shape {{.*}} {{\[}}[0, 1]]
   // CHECK: hivm.hir.vreduce <prod>
   linalg.reduce { arith.mulf }
@@ -29,6 +35,8 @@ func.func @test_reduce_prod_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
 
 // CHECK-LABEL: func.func @test_reduce_max_ops
 func.func @test_reduce_max_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
+  %identity = arith.constant 0xFF800000 : f32
+  linalg.fill ins(%identity : f32) outs(%dst : memref<6xf32>)
   // CHECK: memref.expand_shape {{.*}} {{\[}}[0, 1]]
   // CHECK: hivm.hir.vreduce <max>
   linalg.reduce { arith.maximumf }
@@ -42,6 +50,8 @@ func.func @test_reduce_max_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
 
 // CHECK-LABEL: func.func @test_reduce_min_ops
 func.func @test_reduce_min_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
+  %identity = arith.constant 0x7F800000 : f32
+  linalg.fill ins(%identity : f32) outs(%dst : memref<6xf32>)
   // CHECK: memref.expand_shape {{.*}} {{\[}}[0, 1]]
   // CHECK: hivm.hir.vreduce <min>
   linalg.reduce { arith.minimumf }
@@ -55,6 +65,8 @@ func.func @test_reduce_min_ops(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
 
 // CHECK-LABEL: func.func @test_reduce_sum_ops_3d_outer_axis
 func.func @test_reduce_sum_ops_3d_outer_axis(%src : memref<6x4x3xf32>, %dst : memref<4x3xf32>) {
+  %identity = arith.constant 0.0 : f32
+  linalg.fill ins(%identity : f32) outs(%dst : memref<4x3xf32>)
   // CHECK: %[[expanded:.*]] = memref.expand_shape %arg1 {{\[}}[0, 1], [2]] output_shape {{\[}}1, 4, 3] : memref<4x3xf32> into memref<1x4x3xf32>
   // CHECK: hivm.hir.vreduce <sum> ins(%arg0 : memref<6x4x3xf32>) outs(%[[expanded]] : memref<1x4x3xf32>) reduce_dims = [0]
   linalg.reduce { arith.addf }
@@ -68,6 +80,8 @@ func.func @test_reduce_sum_ops_3d_outer_axis(%src : memref<6x4x3xf32>, %dst : me
 
 // CHECK-LABEL: func.func @test_reduce_max_ops_3d_last_axis
 func.func @test_reduce_max_ops_3d_last_axis(%src : memref<6x4x3xi32>, %dst : memref<6x4xi32>) {
+  %identity = arith.constant -2147483648 : i32
+  linalg.fill ins(%identity : i32) outs(%dst : memref<6x4xi32>)
   // CHECK: %[[expanded:.*]] = memref.expand_shape %arg1 {{\[}}[0], [1, 2]] output_shape {{\[}}6, 4, 1] : memref<6x4xi32> into memref<6x4x1xi32>
   // CHECK: hivm.hir.vreduce <max> ins(%arg0 : memref<6x4x3xi32>) outs(%[[expanded]] : memref<6x4x1xi32>) reduce_dims = [2]
   linalg.reduce { arith.maxsi }
@@ -81,6 +95,8 @@ func.func @test_reduce_max_ops_3d_last_axis(%src : memref<6x4x3xi32>, %dst : mem
 
 // CHECK-LABEL: func.func @test_reduce_min_ops_3d_last_axis
 func.func @test_reduce_min_ops_3d_last_axis(%src : memref<6x4x3xi32>, %dst : memref<6x4xi32>) {
+  %identity = arith.constant 2147483647 : i32
+  linalg.fill ins(%identity : i32) outs(%dst : memref<6x4xi32>)
   // CHECK: %[[expanded:.*]] = memref.expand_shape %arg1 {{\[}}[0], [1, 2]] output_shape {{\[}}6, 4, 1] : memref<6x4xi32> into memref<6x4x1xi32>
   // CHECK: hivm.hir.vreduce <min> ins(%arg0 : memref<6x4x3xi32>) outs(%[[expanded]] : memref<6x4x1xi32>) reduce_dims = [2]
   linalg.reduce { arith.minsi }
@@ -94,6 +110,8 @@ func.func @test_reduce_min_ops_3d_last_axis(%src : memref<6x4x3xi32>, %dst : mem
 
 // CHECK: func.func @test_reduce_outs_stride(%[[arg0:.*]]: memref<6x4x16xf32>, %[[arg1:.*]]: memref<6x16xf32, strided<[16, 1], offset: ?>>) {
 func.func @test_reduce_outs_stride(%src : memref<6x4x16xf32>, %dst : memref<6x16xf32, strided<[16,1], offset:?>>) {
+  %identity = arith.constant 0.0 : f32
+  linalg.fill ins(%identity : f32) outs(%dst : memref<6x16xf32, strided<[16, 1], offset:?>>)
   // CHECK: %[[expand_shape:.*]] = memref.expand_shape %[[arg1]] {{\[}}[0, 1], [2]] output_shape {{\[}}6, 1, 16] : memref<6x16xf32, strided<[16, 1], offset: ?>> into memref<6x1x16xf32, strided<[16, 16, 1], offset: ?>>
   // CHECK: hivm.hir.vreduce <sum> ins(%[[arg0]] : memref<6x4x16xf32>) outs(%[[expand_shape]] : memref<6x1x16xf32, strided<[16, 16, 1], offset: ?>>) reduce_dims = [1]
 
@@ -108,11 +126,14 @@ func.func @test_reduce_outs_stride(%src : memref<6x4x16xf32>, %dst : memref<6x16
 
 // CHECK-LABEL: func.func @test_reduce_sum_tensor_ops
 func.func @test_reduce_sum_tensor_ops(%src : tensor<6x4xf32>, %dst : tensor<6xf32>) -> tensor<6xf32> {
-  // CHECK: %[[expanded:.*]] = tensor.expand_shape %arg1 {{\[}}[0, 1]] output_shape {{\[}}6, 1] : tensor<6xf32> into tensor<6x1xf32>
+  %identity = arith.constant 0.0 : f32
+  %initialized = linalg.fill ins(%identity : f32) outs(%dst : tensor<6xf32>) -> tensor<6xf32>
+  // CHECK: %[[FILLED:.*]] = hivm.hir.vbrc
+  // CHECK: %[[expanded:.*]] = tensor.expand_shape %[[FILLED]] {{\[}}[0, 1]] output_shape {{\[}}6, 1] : tensor<6xf32> into tensor<6x1xf32>
   // CHECK: %[[res:.*]] = hivm.hir.vreduce <sum> ins(%arg0 : tensor<6x4xf32>) outs(%[[expanded]] : tensor<6x1xf32>) reduce_dims = [1] -> tensor<6x1xf32>
   %res = linalg.reduce { arith.addf }
     ins(%src: tensor<6x4xf32>)
-    outs(%dst: tensor<6xf32>)
+    outs(%init: tensor<6xf32>)
     dimensions = [1]
   return %res : tensor<6xf32>
 }
@@ -164,8 +185,10 @@ func.func @test_reduce_min_with_index_ops_with_index_input() {
 
 // CHECK-LABEL: func.func @test_reduce_min
 func.func @test_reduce_min(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
-  // CHECK: memref.expand_shape {{.*}} {{\[}}[0, 1]]
-  // CHECK: hivm.hir.vreduce <min>
+  // CHECK: %[[X:.*]] = memref.load %arg0
+  // CHECK: %[[ACC:.*]] = memref.load %arg1
+  // CHECK: %[[NEXT:.*]] = arith.minnumf %[[X]], %[[ACC]]
+  // CHECK: memref.store %[[NEXT]], %arg1
   linalg.reduce { arith.minnumf }
     ins(%src: memref<6x4xf32>)
     outs(%dst: memref<6xf32>)
@@ -178,8 +201,10 @@ func.func @test_reduce_min(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
 
 // CHECK-LABEL: func.func @test_reduce_max
 func.func @test_reduce_max(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
-  // CHECK: memref.expand_shape {{.*}} {{\[}}[0, 1]]
-  // CHECK: hivm.hir.vreduce <max>
+  // CHECK: %[[X:.*]] = memref.load %arg0
+  // CHECK: %[[ACC:.*]] = memref.load %arg1
+  // CHECK: %[[NEXT:.*]] = arith.maxnumf %[[X]], %[[ACC]]
+  // CHECK: memref.store %[[NEXT]], %arg1
   linalg.reduce { arith.maxnumf }
     ins(%src: memref<6x4xf32>)
     outs(%dst: memref<6xf32>)
@@ -192,9 +217,12 @@ func.func @test_reduce_max(%src : memref<6x4xf32>, %dst : memref<6xf32>) {
 // CHECK-LABEL: func.func @test_reduce_scalar
 // CHECK-SAME: (%[[IN_TENSOR:.*]]: tensor<32xf32>, %[[OUT_TENSOR:.*]]: tensor<f32>)
 func.func @test_reduce_scalar(%arg0: tensor<32xf32>, %arg1: tensor<f32>) -> tensor<f32> {
-  // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[OUT_TENSOR]] [] output_shape [1] : tensor<f32> into tensor<1xf32>
+  %identity = arith.constant 0.0 : f32
+  %initialized = linalg.fill ins(%identity : f32) outs(%arg1 : tensor<f32>) -> tensor<f32>
+  // CHECK: %[[FILLED:.*]] = hivm.hir.vbrc
+  // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[FILLED]] [] output_shape [1] : tensor<f32> into tensor<1xf32>
   // CHECK: %[[REDUCED:.*]] = hivm.hir.vreduce <sum> ins(%[[IN_TENSOR]] : tensor<32xf32>) outs(%[[EXPANDED]] : tensor<1xf32>) reduce_dims = [0] -> tensor<1xf32>
-  %reduced = linalg.reduce ins(%arg0 : tensor<32xf32>) outs(%arg1 : tensor<f32>) dimensions = [0]
+  %reduced = linalg.reduce ins(%arg0 : tensor<32xf32>) outs(%initialized : tensor<f32>) dimensions = [0]
     (%in: f32, %init: f32) {
       %6 = arith.addf %in, %init : f32
       linalg.yield %6 : f32
@@ -207,9 +235,12 @@ func.func @test_reduce_scalar(%arg0: tensor<32xf32>, %arg1: tensor<f32>) -> tens
 // CHECK-LABEL: func.func @test_reduce_any
 // CHECK-SAME: (%[[IN_TENSOR:.*]]: tensor<1x1024xi1>, %[[OUT_TENSOR:.*]]: tensor<1xi1>)
 func.func @test_reduce_any(%arg0: tensor<1x1024xi1>, %arg1: tensor<1xi1>) -> tensor<1xi1> {
-  // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[OUT_TENSOR]] {{\[}}[0, 1]] output_shape [1, 1] : tensor<1xi1> into tensor<1x1xi1>
+  %identity = arith.constant false
+  %initialized = linalg.fill ins(%identity : i1) outs(%arg1 : tensor<1xi1>) -> tensor<1xi1>
+  // CHECK: %[[FILLED:.*]] = hivm.hir.vbrc
+  // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[FILLED]] {{\[}}[0, 1]] output_shape [1, 1] : tensor<1xi1> into tensor<1x1xi1>
   // CHECK: %[[REDUCED:.*]] = hivm.hir.vreduce <any> ins(%[[IN_TENSOR]] : tensor<1x1024xi1>) outs(%[[EXPANDED]] : tensor<1x1xi1>) reduce_dims = [1] -> tensor<1x1xi1>
-  %reduced = linalg.reduce ins(%arg0 : tensor<1x1024xi1>) outs(%arg1 :  tensor<1xi1>) dimensions = [1]
+  %reduced = linalg.reduce ins(%arg0 : tensor<1x1024xi1>) outs(%initialized :  tensor<1xi1>) dimensions = [1]
     (%in: i1, %init: i1) {
       %6 = arith.ori %in, %init : i1
       linalg.yield %6 : i1
@@ -222,9 +253,12 @@ func.func @test_reduce_any(%arg0: tensor<1x1024xi1>, %arg1: tensor<1xi1>) -> ten
 // CHECK-LABEL: func.func @test_reduce_all
 // CHECK-SAME: (%[[IN_TENSOR:.*]]: tensor<1x1024xi1>, %[[OUT_TENSOR:.*]]: tensor<1xi1>)
 func.func @test_reduce_all(%arg0: tensor<1x1024xi1>, %arg1: tensor<1xi1>) -> tensor<1xi1> {
-  // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[OUT_TENSOR]] {{\[}}[0, 1]] output_shape [1, 1] : tensor<1xi1> into tensor<1x1xi1>
+  %identity = arith.constant true
+  %initialized = linalg.fill ins(%identity : i1) outs(%arg1 : tensor<1xi1>) -> tensor<1xi1>
+  // CHECK: %[[FILLED:.*]] = hivm.hir.vbrc
+  // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[FILLED]] {{\[}}[0, 1]] output_shape [1, 1] : tensor<1xi1> into tensor<1x1xi1>
   // CHECK: %[[REDUCED:.*]] = hivm.hir.vreduce <all> ins(%[[IN_TENSOR]] : tensor<1x1024xi1>) outs(%[[EXPANDED]] : tensor<1x1xi1>) reduce_dims = [1] -> tensor<1x1xi1>
-  %reduced = linalg.reduce ins(%arg0 : tensor<1x1024xi1>) outs(%arg1 :  tensor<1xi1>) dimensions = [1]
+  %reduced = linalg.reduce ins(%arg0 : tensor<1x1024xi1>) outs(%initialized :  tensor<1xi1>) dimensions = [1]
     (%in: i1, %init: i1) {
       %6 = arith.andi %in, %init : i1
       linalg.yield %6 : i1
@@ -236,6 +270,8 @@ func.func @test_reduce_all(%arg0: tensor<1x1024xi1>, %arg1: tensor<1xi1>) -> ten
 
 // CHECK-LABEL: func.func @test_reduce_xori_ops
 func.func @test_reduce_xori_ops(%src : memref<6x4xi32>, %dst : memref<6xi32>) {
+  %identity = arith.constant 0 : i32
+  linalg.fill ins(%identity : i32) outs(%dst : memref<6xi32>)
   // CHECK: memref.expand_shape {{.*}} {{\[}}[0, 1]]
   // CHECK: hivm.hir.vreduce <xori>
   linalg.reduce { arith.xori }
@@ -291,4 +327,23 @@ module {
     hfusion.reduce_with_index {tie_break_left = false} <min> ins(%arg0 : memref<256x64xf32>) outs(%arg1, %arg2 : memref<256xf32>, memref<256xi32>) dimensions = [1]
     return
   }
+}
+
+// -----
+
+// A write through another view can change the initial value after a fill.
+// CHECK-LABEL: func.func @sum_with_intervening_write
+// CHECK: memref.store %arg2
+// CHECK: %[[ELEMENT:.*]] = memref.load %arg0
+// CHECK: %[[ACC:.*]] = memref.load %arg1
+// CHECK: %[[NEXT:.*]] = arith.addf %[[ELEMENT]], %[[ACC]]
+// CHECK: memref.store %[[NEXT]], %arg1
+func.func @sum_with_intervening_write(%src: memref<6x4xf32>, %dst: memref<6xf32>, %initial: f32) {
+  %c0 = arith.constant 0 : index
+  %zero = arith.constant 0.0 : f32
+  %alias = memref.cast %dst : memref<6xf32> to memref<?xf32>
+  linalg.fill ins(%zero : f32) outs(%dst : memref<6xf32>)
+  memref.store %initial, %alias[%c0] : memref<?xf32>
+  linalg.reduce { arith.addf } ins(%src : memref<6x4xf32>) outs(%dst : memref<6xf32>) dimensions = [1]
+  return
 }

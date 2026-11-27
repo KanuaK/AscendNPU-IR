@@ -28,6 +28,8 @@
 #include "bishengir/Dialect/Utils/Util.h"
 #include "bishengir/Transforms/Memory/StoragePlan.h"
 #include "bishengir/Transforms/Memory/StorageReuse.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/IR/Matchers.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
@@ -485,6 +487,73 @@ void MemLivenessAnalysis::protectLoopCarriedBuffers(
     }
 }
 
+namespace {
+// A full workspace write whose destination is private to one SSA chain.
+// A second user of the allocation, view or tensor could still observe it.
+static bishengir::memref_ext::AllocWorkspaceOp
+getPrivateWorkspaceWrite(Value value) {
+  if (!value.hasOneUse() || !value.getDefiningOp() ||
+      !isa<hivm::FixpipeOp, hivm::StoreOp>(value.getDefiningOp()) ||
+      value.getDefiningOp()->hasAttr("atomic_kind"))
+    return {};
+  auto write = cast<DestinationStyleOpInterface>(value.getDefiningOp());
+  Value destination = write.getTiedOpOperand(cast<OpResult>(value))->get();
+  auto tensor = destination.getDefiningOp<bufferization::ToTensorOp>();
+  if (!tensor || !destination.hasOneUse())
+    return {};
+  Value buffer = tensor.getOperand();
+  if (auto view = buffer.getDefiningOp<memref::ViewOp>()) {
+    if (!buffer.hasOneUse() || !matchPattern(view.getByteShift(), m_Zero()) ||
+        !view.getType().hasStaticShape() ||
+        !view.getType().getLayout().isIdentity())
+      return {};
+    buffer = view.getSource();
+  }
+  auto alloc = buffer.getDefiningOp<bishengir::memref_ext::AllocWorkspaceOp>();
+  if (!alloc || !buffer.hasOneUse() || !alloc.getOffset().empty() ||
+      !alloc.getType().hasStaticShape() ||
+      !alloc.getType().getLayout().isIdentity())
+    return {};
+  auto bufferSize = [](MemRefType type) {
+    return bishengir::memory::getContiguousStorageBytes(
+        type.getShape(), type.getElementTypeBitWidth());
+  };
+  auto written = bufferSize(cast<MemRefType>(tensor.getOperand().getType()));
+  auto allocated = bufferSize(alloc.getType());
+  if (failed(written) || failed(allocated) || *written != *allocated)
+    return {};
+  return alloc;
+}
+} // namespace
+
+void MemLivenessAnalysis::coalesceOverwrittenWorkspace(scf::ForOp loop) {
+  if (!isGlobalWorkSpaceMemPlan())
+    return;
+  for (auto [carry, init, yielded] :
+       llvm::zip_equal(loop.getRegionIterArgs(), loop.getInitArgs(),
+                       loop.getYieldedValues())) {
+    // A zero-trip loop keeps the seed. On every other path the first write
+    // in the body may overwrite it only if nothing can read the old value.
+    if (!carry.use_empty() || !yielded.getDefiningOp<hivm::StoreOp>())
+      continue;
+    auto seed = getPrivateWorkspaceWrite(init);
+    auto next = getPrivateWorkspaceWrite(yielded);
+    if (!seed || !next || seed->getBlock() != loop->getBlock() ||
+        next->getBlock() != loop.getBody() ||
+        seed.getType() != next.getType() ||
+        seed.getWorkspaceArg() != next.getWorkspaceArg())
+      continue;
+    auto seedInfo = bufferInfos.find(seed.getResult());
+    auto nextInfo = bufferInfos.find(next.getResult());
+    if (seedInfo == bufferInfos.end() || nextInfo == bufferInfos.end() ||
+        seedInfo->second.memoryUnique || nextInfo->second.memoryUnique ||
+        buffer2MultiNum.count(seed.getResult()) ||
+        buffer2MultiNum.count(next.getResult()))
+      continue;
+    inplacePairList.emplace_back(next.getResult(), seed.getResult());
+  }
+}
+
 WalkResult MemLivenessAnalysis::RecursiveForOp(scf::ForOp forOp,
                                                const Liveness &live) {
   auto *begin = UpdateLinearOperation(forOp);
@@ -503,6 +572,7 @@ WalkResult MemLivenessAnalysis::RecursiveForOp(scf::ForOp forOp,
   }
   if (RecursionIR(&forOp.getRegion(), live).wasInterrupted())
     return WalkResult::interrupt();
+  coalesceOverwrittenWorkspace(forOp);
   protectLoopCarriedBuffers(varyingArguments);
   auto *end = UpdateLinearOperation(forOp);
   OpKillHandle(end, live, forOp->getBlock());

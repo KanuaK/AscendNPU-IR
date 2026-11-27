@@ -437,6 +437,9 @@ InjectBlockSyncAnalysis::InjectBlockMixSync(bool assumeAliveLoops) {
                               SyncAnalysisMode::BLOCKSYNC);
   if (failed(trans.SyncBlockBuild()))
     return failure();
+  // A valid kernel can contain only workspace metadata and no pipe events.
+  if (syncIR.empty())
+    return success();
   LLVM_DEBUG(llvm::dbgs() << "SyncBlockIRTranslator\n");
   LLVM_DEBUG(SyncDebug(syncIR).PrintSyncIr());
 
