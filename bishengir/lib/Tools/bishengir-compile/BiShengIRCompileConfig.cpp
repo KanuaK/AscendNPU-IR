@@ -269,8 +269,7 @@ void BiShengIRCompileMainConfig::collectHIVMCArgs(
   std::vector<std::string> collectedArgs;
   auto &opts = cl::getRegisteredOptions();
 
-  bool isRegBase =
-      mlir::hacc::utils::isRegBasedArch(clOptionsConfig->getTarget());
+  bool isRegBase = mlir::hacc::utils::isRegBasedArch(config.getTarget());
   bool collectA3OnlyOptions = !isRegBase;
   bool collectA5OnlyOptions = isRegBase;
   // Referenced from generated code, disable unused variable warning.

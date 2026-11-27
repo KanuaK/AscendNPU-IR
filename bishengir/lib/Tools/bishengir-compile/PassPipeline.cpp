@@ -136,6 +136,8 @@ public:
     BiShengIRCompileMainConfig config;
     // Use generated metadata from Options.td to map pass options back to the
     // compile config.
+#define GEN_PASS_OPTION_TO_CONFIG
+#include "bishengir/Tools/bishengir-compile/ConfigUtils.cpp.inc"
     config.setOutputFile(outputFile);
 
     SmallVector<Pass::Option<bool> *> sharedWithHIVMCompileBool = {
@@ -230,9 +232,8 @@ public:
     config.setHIVMCArgs(collectedArgs);
     auto cloned = moduleOp.clone();
     auto res = runBiShengIRPipeline(cloned, config);
-    if (failed(res)) {
-      signalPassFailure();
-    }
+    if (failed(res))
+      return signalPassFailure();
     IRMapping mapper;
     auto blocks =
         llvm::map_to_vector(moduleOp.getBodyRegion().getBlocks(),

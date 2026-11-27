@@ -48,6 +48,20 @@ options.{0} = config.get{1}();
                       option.getCapitalizedCppVariableName());
 }
 
+void genPassOptionToConfig(const ConfigOption &option, raw_ostream &os) {
+  if (!option.shouldEmitPassOption())
+    return;
+  auto name = option.getCppVariableName();
+  os << "if (" << name << ".hasValue())\n  config.set"
+     << option.getCapitalizedCppVariableName() << "(";
+  if (option.isListOption())
+    os << getContainerType(option) << "(" << name << ".begin(), " << name
+       << ".end())";
+  else
+    os << name << ".getValue()";
+  os << ");\n";
+}
+
 void genConfigsAndOptionsConversionForGroup(StringRef group,
                                             ArrayRef<ConfigOption> options,
                                             raw_ostream &OS) {
@@ -74,8 +88,10 @@ bool emitConfigsAndOptionsConversion(const RecordKeeper &records,
                                      raw_ostream &OS) {
   auto specs = records.getAllDerivedDefinitions(kOptionClassName);
   StringMap<SmallVector<ConfigOption>> passGroup2Options;
+  OS << "#ifdef GEN_PASS_OPTION_TO_CONFIG\n";
   for (const Record *R : specs) {
     ConfigOption cfgOpt(R);
+    genPassOptionToConfig(cfgOpt, OS);
     std::vector<StringRef> groups = cfgOpt.getPassGroups();
     if (groups.empty())
       continue;
@@ -83,6 +99,7 @@ bool emitConfigsAndOptionsConversion(const RecordKeeper &records,
     for (StringRef g : groups)
       passGroup2Options[g].emplace_back(R);
   }
+  OS << "#undef GEN_PASS_OPTION_TO_CONFIG\n#endif\n\n";
   genConfigsAndOptionsConversionForGroups(passGroup2Options, OS);
   return false;
 }
