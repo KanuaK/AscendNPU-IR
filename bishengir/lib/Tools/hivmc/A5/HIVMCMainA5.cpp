@@ -10,7 +10,6 @@
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/Triton/Pipelines/Passes.h"
 #include "bishengir/Pass/PassManager.h"
 #include "bishengir/Tools/bishengir-compile/BiShengIRCompile.h"
 #include "bishengir/Tools/hivmc/AdapterSanitizer.h"

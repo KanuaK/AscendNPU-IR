@@ -8,8 +8,8 @@
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/Triton/Pipelines/Passes.h"
 #include "bishengir/Pass/PassManager.h"
+#include "bishengir/Tools/Utils/Utils.h"
 #include "bishengir/Tools/hivmc/AdapterSanitizer.h"
 #include "bishengir/Tools/hivmc/Config.h"
 #include "bishengir/Tools/hivmc/HIVMC.h"

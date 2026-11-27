@@ -297,8 +297,8 @@ struct LinalgMatmulOpToHIVMMatmulOp : public OpRewritePattern<SrcOp> {
     }
 
     SmallVector<std::pair<func::CallOp, func::FuncOp>> dummyOps;
-    if (auto func = op->template getParentOfType<func::FuncOp>()) {
-      if (auto mod = func->template getParentOfType<ModuleOp>()) {
+    if (func::FuncOp func = op->template getParentOfType<func::FuncOp>()) {
+      if (ModuleOp mod = func->getParentOfType<ModuleOp>()) {
         for (Operation *userOp : op->getUsers()) {
           if (auto callOp = dyn_cast<func::CallOp>(userOp)) {
             auto callee = mod.lookupSymbol<func::FuncOp>(callOp.getCallee());

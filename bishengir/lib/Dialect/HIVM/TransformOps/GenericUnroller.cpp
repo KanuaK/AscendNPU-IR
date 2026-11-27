@@ -418,7 +418,7 @@ mlir::hivm::unrollGenericReductions(ArrayRef<func::FuncOp> functions,
   if (functions.empty())
     return success();
 
-  MLIRContext *context = functions.front().getContext();
+  MLIRContext *context = functions.front()->getContext();
   RewritePatternSet patterns(context);
   populateGenericUnrollerPatterns(patterns, onlyScalarizeTagged);
   FrozenRewritePatternSet frozen(std::move(patterns));

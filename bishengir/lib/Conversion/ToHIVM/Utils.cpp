@@ -446,7 +446,8 @@ MmadInitConditionResult extractMmadInitCondition(Operation *matmulOp,
           newInitResult = fill.getDpsInitOperand(0)->get();
       }
       if (usedInLoop) {
-        auto [outermostFor, iterArgIdx] = enclosingLoops.back();
+        scf::ForOp outermostFor = enclosingLoops.back().first;
+        unsigned iterArgIdx = enclosingLoops.back().second;
         rewriter.modifyOpInPlace(outermostFor, [&]() {
           outermostFor->setOperand(iterArgIdx, newInitResult);
         });

@@ -14,9 +14,7 @@
 // limitations under the License.
 //
 //===----------------------------------------------------------------------===//
-#include "bishengir/Dialect/AscendDPX/IR/AscendDPX.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
@@ -2253,10 +2251,13 @@ bool isComputeDialectOp(Operation *op) {
   Dialect *dialect = op->getDialect();
   if (!dialect)
     return false;
-  return isa<arith::ArithDialect, math::MathDialect, hivm::HIVMDialect,
+  // Optional input dialects only need classification here. MLIR guarantees
+  // that the namespace identifies one registered dialect in this context.
+  StringRef name = dialect->getNamespace();
+  return name == "ascend_dpx" || name == "hfusion" ||
+         isa<arith::ArithDialect, math::MathDialect, hivm::HIVMDialect,
              hivm_regbaseintrins::HIVMRegbaseIntrinsDialect,
-             vector::VectorDialect, hfusion::HFusionDialect,
-             linalg::LinalgDialect, ascend_dpx::AscendDPXDialect>(dialect);
+             vector::VectorDialect, linalg::LinalgDialect>(dialect);
 }
 
 /// Ops that may mention f64. Creating, moving and addressing an f64 value
