@@ -20,3 +20,7 @@ target_link_libraries(BiShengIRCompilerRetryTests PRIVATE
   MLIRFuncDialect
   MLIRPass
 )
+
+if(MLIR_ENABLE_EXECUTION_ENGINE)
+  target_link_libraries(BiShengIRCompilerRetryTests PRIVATE BiShengIRExecutionEngineTransforms)
+endif()

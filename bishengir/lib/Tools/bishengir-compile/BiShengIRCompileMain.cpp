@@ -361,7 +361,8 @@ bishengir::runBiShengIRPipeline(ModuleOp mod,
   // Restore to the default handler.
   diagEngine.eraseHandler(handlerID);
   for (auto &diag : collectedDiagnostics)
-    if (!hirCompileSuccess || diag->getSeverity() != DiagnosticSeverity::Error)
+    if (!hirCompileSuccess ||
+        diag->getSeverity() != mlir::DiagnosticSeverity::Error)
       diagEngine.emit(std::move(*diag));
 
   if (!hirCompileSuccess) {

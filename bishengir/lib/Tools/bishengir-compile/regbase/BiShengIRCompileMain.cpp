@@ -966,7 +966,7 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
   diagEngine.eraseHandler(handlerID);
 
   for (auto &diag : collectedDiagnostics)
-    if (!winning || diag.getSeverity() != DiagnosticSeverity::Error)
+    if (!winning || diag.getSeverity() != mlir::DiagnosticSeverity::Error)
       diagEngine.emit(std::move(diag));
 
   if (!winning) {

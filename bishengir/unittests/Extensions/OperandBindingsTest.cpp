@@ -10,6 +10,7 @@
 #include "bishengir/Extensions/Custom/OperandBindings.h"
 #include "mlir/IR/AffineMap.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
 #include "llvm/ADT/APInt.h"
 #include "gtest/gtest.h"
