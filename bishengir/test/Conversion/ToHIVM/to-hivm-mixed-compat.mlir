@@ -70,11 +70,11 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
         ins(%x, %y : tensor<8xf32>, tensor<8xf32>) outs(%out : tensor<8xf32>) -> tensor<8xf32>
     %neutral = arith.constant 0 : i32
     %zeros = linalg.fill ins(%neutral : i32) outs(%uinit : tensor<8xi32>) -> tensor<8xi32>
-    %maxu = linalg.reduce ins(%usrc : tensor<8x16xi32>) outs(%zeros : tensor<8xi32>) dimensions = [1]
+    %maxu = linalg.reduce ins(%usrc : tensor<8x16xi32>) outs(%zeros : tensor<8xi32>) dimensions = [1] {already_initialize_init}
       (%in: i32, %acc: i32) {
         %m = arith.maxui %in, %acc : i32
         linalg.yield %m : i32
-      } {already_initialize_init}
+      }
     %ri = tensor.empty() : tensor<8xi32>
     %rwi:2 = hfusion.reduce_with_index {already_initialize_init, tie_break_left = true, unsigned_src = true}
         <max> ins(%usrc : tensor<8x16xi32>)

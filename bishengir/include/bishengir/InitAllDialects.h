@@ -39,6 +39,7 @@
 #include "mlir/IR/MLIRContext.h"
 
 #if (!BISHENGIR_BUILD_STANDALONE_IR_ONLY)
+#include "bishengir/Compat/HFusion/CompilerInterfaces.h"
 #include "bishengir/Conversion/Passes.h"
 #include "bishengir/Conversion/TritonAscendGPUToLLVM/Passes.h"
 #include "bishengir/Dialect/Annotation/Transforms/BufferizableOpInterfaceImpl.h"
@@ -48,7 +49,6 @@
 #include "bishengir/Dialect/Bufferization/Transforms/TilingInterfaceImpl.h"
 #include "bishengir/Dialect/HFusion/Transforms/BufferizableOpInterfaceImpl.h"
 #include "bishengir/Dialect/HFusion/Transforms/DecomposeOpInterfaceImpl.h"
-#include "bishengir/Dialect/HFusion/Transforms/NumericCastCompat.h"
 #include "bishengir/Dialect/HFusion/Transforms/TilingInterfaceImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/BufferizableOpInterfaceImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/HIVMTilingInterfaceImpl.h"
@@ -124,7 +124,7 @@ inline void registerAllDialects(mlir::DialectRegistry &registry) {
   mlir::hfusion::registerTilingInterfaceExternalModels(registry);
   mlir::hfusion::registerBufferizableOpInterfaceExternalModels(registry);
   mlir::hfusion::registerDecomposeInterfaceExternalModels(registry);
-  mlir::hfusion::registerNumericCastCompatExtension(registry);
+  bishengir::compat::registerHFusionCompilerInterfaces(registry);
   mlir::hivm::registerTilingInterfaceExternalModels(registry);
   mlir::scf_ext::registerBufferizableOpInterfaceExternalModels(registry);
   bishengir::arith::registerBufferizableOpInterfaceExternalModels(registry);

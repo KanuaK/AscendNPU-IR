@@ -10,7 +10,6 @@ add_bishengir_dialect_library(BiShengIRHIVMPipelines
   BiShengIRBufferizationTransforms
   BiShengIRDeviceBufferization
   BiShengIRToHIVM
-  BiShengIRCompatHFusion
   BiShengIRDevicePipelineCommon
   BiShengIRHIVMTransforms
   BiShengIRVectorFunction

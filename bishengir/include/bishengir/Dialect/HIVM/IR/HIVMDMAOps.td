@@ -23,6 +23,7 @@
 #ifndef BISHENGIR_DIALECT_HIVM_IR_HIVMDMAOPS_TD
 #define BISHENGIR_DIALECT_HIVM_IR_HIVMDMAOPS_TD
 
+include "bishengir/Interfaces/AtomicMemoryAccess.td"
 include "bishengir/Dialect/HIVM/IR/HIVMBase.td"
 include "bishengir/Dialect/HIVM/IR/HIVMAttrs.td"
 include "bishengir/Dialect/HIVM/IR/HIVMInterfaces.td"
@@ -723,7 +724,7 @@ def NCHW2C1HWNC0Op : HIVM_DmaOp<"nchw2c1hwnc0", [
   let extraClassDeclaration = DmaOpBaseDecl;
 }
 
-def AtomicCasOp : HIVM_Op<"atomic_cas", [
+def AtomicCasOp : HIVM_Op<"atomic_cas", [NPU_AtomicMemoryAccess,
   NoLibraryFunctionTrait,
   OperElemTypeConstraints<[0], [I8, I16, I32, F16, BF16, F32, F8E4M3FN,
                                 F8E5M2, I64]>,
@@ -767,7 +768,7 @@ def AtomicCasOp : HIVM_Op<"atomic_cas", [
 def AtomicXchgOp
     : HIVM_Op<
           "atomic_xchg",
-          [NoLibraryFunctionTrait,
+          [NPU_AtomicMemoryAccess, NoLibraryFunctionTrait,
            OperElemTypeConstraints<[0], [I8, I16, I32, F16, F32, I64, BF16]>,
            DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Atomic Exchange Op";
@@ -807,7 +808,7 @@ def AtomicXchgOp
   }];
 }
 
-def AtomicRMWOp : HIVM_Op<"atomic_rmw", [
+def AtomicRMWOp : HIVM_Op<"atomic_rmw", [NPU_AtomicMemoryAccess,
   OperElemTypeConstraints<[0], [I1, I8, I16, I32, F16, F32, I64, BF16]>,
   MemoryEffectsOpInterface,
   HIVMStructuredOpInterface,

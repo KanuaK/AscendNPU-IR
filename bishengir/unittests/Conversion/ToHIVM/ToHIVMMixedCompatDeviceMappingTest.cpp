@@ -11,8 +11,11 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Compat/HFusion/CompilerInterfaces.h"
 #include "bishengir/Compat/HFusion/DeviceMapping.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
@@ -72,6 +75,29 @@ LogicalResult runMixedMapping(ModuleOp module,
   return applyPartialConversion(module, target, std::move(patterns));
 }
 
+TEST(ToHIVMMixedCompatDeviceMappingTest, RegistryOwnsLegacyInputMapping) {
+  constexpr StringLiteral input = R"mlir(
+    func.func @shift(%x: memref<16xi32>, %n: i32, %out: memref<16xi32>) {
+      hfusion.elemwise_binary {fun = #hfusion.binary_fn<shrui>}
+          ins(%x, %n : memref<16xi32>, i32) outs(%out : memref<16xi32>)
+      return
+    }
+  )mlir";
+  for (bool withCompatibility : {false, true}) {
+    DialectRegistry registry;
+    registerMixedDialects(registry);
+    if (withCompatibility)
+      bishengir::compat::registerHFusionCompilerInterfaces(registry);
+    MLIRContext ctx(registry);
+    auto module = parseModule(ctx, input);
+    ASSERT_TRUE(module);
+    PassManager pm(&ctx);
+    pm.addPass(bishengir::createMapToDevicePass({}));
+    EXPECT_EQ(succeeded(pm.run(*module)), withCompatibility);
+    EXPECT_EQ(countOps<hivm::VShROp>(*module), withCompatibility ? 1u : 0u);
+  }
+}
+
 TEST(ToHIVMMixedCompatDeviceMappingTest, SingleTransactionMixedModule) {
   DialectRegistry registry;
   registerMixedDialects(registry);
@@ -88,8 +114,10 @@ module {
         outs(%c : tensor<16x64xf32>) -> tensor<16x64xf32>
     hfusion.elemwise_binary {fun = #hfusion.binary_fn<shrui>}
         ins(%x, %shift : memref<16xi32>, i32) outs(%out_i32 : memref<16xi32>)
+    %zero = arith.constant 0.0 : f32
+    %zeros = linalg.fill ins(%zero : f32) outs(%rinit : tensor<8xf32>) -> tensor<8xf32>
     %red = linalg.reduce { arith.addf }
-        ins(%rsrc : tensor<8x16xf32>) outs(%rinit : tensor<8xf32>) dimensions = [1]
+        ins(%rsrc : tensor<8x16xf32>) outs(%zeros : tensor<8xf32>) dimensions = [1]
     annotation.mark %mm {hfusion.multi_buffer = 2 : i32} : tensor<16x64xf32>
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -102,6 +130,7 @@ module {
 )mlir";
 
   auto module = parseModule(ctx, kMixedIR);
+  ASSERT_TRUE(module);
   bishengir::DeviceMappingOptions opts{
       bishengir::MatmulMapping::MacroInstruction, /*registerBased=*/false};
   ASSERT_TRUE(succeeded(runMixedMapping(*module, opts)));
@@ -148,6 +177,7 @@ module {
 )mlir";
 
   auto memMod = parseModule(ctx, kIR);
+  ASSERT_TRUE(memMod);
   bishengir::DeviceMappingOptions memOpts;
   memOpts.registerBased = false;
   ASSERT_TRUE(succeeded(runMixedMapping(*memMod, memOpts)));
@@ -161,6 +191,7 @@ module {
   });
 
   auto regMod = parseModule(ctx, kIR);
+  ASSERT_TRUE(regMod);
   bishengir::DeviceMappingOptions regOpts;
   regOpts.registerBased = true;
   ASSERT_TRUE(succeeded(runMixedMapping(*regMod, regOpts)));
@@ -215,6 +246,7 @@ module {
   bishengir::compat::populateHFusionToHIVM(memPatterns, memTarget, memOpts);
 
   auto regMod = parseModule(ctx, kMatMulMxIR);
+  ASSERT_TRUE(regMod);
   ASSERT_TRUE(succeeded(
       applyPartialConversion(*regMod, regTarget, std::move(regPatterns))));
   EXPECT_TRUE(succeeded(verify(*regMod)));
@@ -222,6 +254,7 @@ module {
   EXPECT_EQ(countOps<hivm::MmadMxL1Op>(*regMod), 1u);
 
   auto memMod = parseModule(ctx, kMatMulMxIR);
+  ASSERT_TRUE(memMod);
   ASSERT_TRUE(succeeded(
       applyPartialConversion(*memMod, memTarget, std::move(memPatterns))));
   EXPECT_TRUE(succeeded(verify(*memMod)));
@@ -250,6 +283,7 @@ module {
 
   {
     auto standaloneMod = parseModule(ctx, kLegacyCastSignedIR);
+    ASSERT_TRUE(standaloneMod);
     RewritePatternSet patterns(&ctx);
     ConversionTarget target(ctx);
     bishengir::populateLinalgToHIVM(patterns, target,
@@ -260,6 +294,7 @@ module {
 
   {
     auto compatMod = parseModule(ctx, kLegacyCastSignedIR);
+    ASSERT_TRUE(compatMod);
     ASSERT_TRUE(succeeded(
         runMixedMapping(*compatMod, bishengir::DeviceMappingOptions{})));
     EXPECT_TRUE(succeeded(verify(*compatMod)));
@@ -279,6 +314,7 @@ module {
 )mlir";
 
   auto bitcastMod = parseModule(ctx, kLegacyBitcastIR);
+  ASSERT_TRUE(bitcastMod);
   EXPECT_TRUE(
       failed(runMixedMapping(*bitcastMod, bishengir::DeviceMappingOptions{})));
 }
@@ -302,6 +338,7 @@ module {
 )mlir";
 
   auto regMod = parseModule(ctx, kCastIR);
+  ASSERT_TRUE(regMod);
   bishengir::DeviceMappingOptions regOpts;
   regOpts.registerBased = true;
   ASSERT_TRUE(succeeded(runMixedMapping(*regMod, regOpts)));
@@ -313,6 +350,7 @@ module {
   });
 
   auto memMod = parseModule(ctx, kCastIR);
+  ASSERT_TRUE(memMod);
   bishengir::DeviceMappingOptions memOpts;
   memOpts.registerBased = false;
   ASSERT_TRUE(succeeded(runMixedMapping(*memMod, memOpts)));

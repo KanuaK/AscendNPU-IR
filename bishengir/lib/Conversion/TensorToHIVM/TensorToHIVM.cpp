@@ -54,18 +54,15 @@ struct TensorToHIVMConcatOp : public OpRewritePattern<tensor::ConcatOp> {
     auto emptyDest = rewriter.create<tensor::EmptyOp>(
         concatOp.getLoc(), outputSizes,
         concatOp.getResultType().getElementType());
+    std::optional<int64_t> index;
+    if (hacc::utils::isMemBasedArch(concatOp->getParentOfType<ModuleOp>()))
+      index = traceInsertSliceSourceIndex(concatOp, rewriter);
     auto newConcatOp = rewriter.replaceOpWithNewOp<hivm::VConcatOp>(
         concatOp, concatOp.getResult().getType(), concatOp.getDim(),
         concatOp.getInputs(), emptyDest);
-    // membase-only
-    if (hacc::utils::isMemBasedArch(
-            concatOp->getParentOfType<ModuleOp>())) {
-      auto index = traceInsertSliceSourceIndex(concatOp, rewriter);
-      if (index.has_value()) {
-        newConcatOp->setAttr(hivm::InsertSliceSourceIndexAttr::name,
-                             rewriter.getI64IntegerAttr(index.value()));
-      }
-    }
+    if (index)
+      newConcatOp->setAttr(hivm::InsertSliceSourceIndexAttr::name,
+                           rewriter.getI64IntegerAttr(*index));
     return success();
   }
 
@@ -73,11 +70,17 @@ struct TensorToHIVMConcatOp : public OpRewritePattern<tensor::ConcatOp> {
   traceInsertSliceSourceIndex(Operation *op, PatternRewriter &rewriter) const {
     auto markOp = dyn_cast<annotation::MarkOp>(op);
     if (markOp) {
-      IntegerAttr attr = markOp->getAttrOfType<IntegerAttr>(
-          hfusion::InsertSliceSourceIndexAttr::name);
+      StringRef name = hivm::InsertSliceSourceIndexAttr::name;
+      if (!markOp->hasAttr(name))
+        name =
+            "hfusion.insert_slice_source_index"; // serialized by older adapters
+      auto attr = markOp->getAttrOfType<IntegerAttr>(name);
       if (attr) {
         int64_t result = attr.getInt();
-        rewriter.eraseOp(markOp);
+        // Other facts can share this annotation. Consume only this index.
+        rewriter.modifyOpInPlace(markOp, [&] { markOp->removeAttr(name); });
+        if (markOp.isAttrEmpty())
+          rewriter.eraseOp(markOp);
         return result;
       }
     }

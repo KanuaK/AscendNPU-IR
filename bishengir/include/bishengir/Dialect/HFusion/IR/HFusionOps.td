@@ -22,6 +22,7 @@
 #ifndef BISHENGIR_DIALECT_HFUSION_IR_HFUSIONOPS_TD
 #define BISHENGIR_DIALECT_HFUSION_IR_HFUSIONOPS_TD
 
+include "bishengir/Interfaces/AtomicMemoryAccess.td"
 include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
@@ -411,7 +412,7 @@ def CumminOp : HFusion_Op<"cummin",
 //===----------------------------------------------------------------------===//
 
 def AtomicCasOp : HFusion_Op<"atomic_cas",
-    [SameOperandsAndResultRank, AllTypesMatch<["output"]>, DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+    [NPU_AtomicMemoryAccess, SameOperandsAndResultRank, AllTypesMatch<["output"]>, DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = [{
     Atomic Compare-And-Swap (CAS) Op
   }];
@@ -451,7 +452,7 @@ def AtomicCasOp : HFusion_Op<"atomic_cas",
 //===----------------------------------------------------------------------===//
 
 def AtomicXchgOp : HFusion_Op<"atomic_xchg",
-    [SameOperandsAndResultRank, AllTypesMatch<["output"]>, DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+    [NPU_AtomicMemoryAccess, SameOperandsAndResultRank, AllTypesMatch<["output"]>, DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = [{
     Atomic Exchange Op
   }];
@@ -495,7 +496,7 @@ def AtomicXchgOp : HFusion_Op<"atomic_xchg",
 //===----------------------------------------------------------------------===//
 
 def AtomicRMWOp : HFusion_Op<"atomic_rmw",
-    [SameOperandsAndResultRank, AllTypesMatch<["output"]>, DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+    [NPU_AtomicMemoryAccess, SameOperandsAndResultRank, AllTypesMatch<["output"]>, DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = [{
     Atomic RMW Op
   }];

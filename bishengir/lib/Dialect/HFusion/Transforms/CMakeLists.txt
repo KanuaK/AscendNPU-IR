@@ -48,7 +48,6 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   InferFuncFusionKind.cpp
   InferOutShapes.cpp
   MergeVecScope.cpp
-  NumericCastCompat.cpp
   Normalize.cpp
   NormalizeSliceOps.cpp
   OpFusion.cpp

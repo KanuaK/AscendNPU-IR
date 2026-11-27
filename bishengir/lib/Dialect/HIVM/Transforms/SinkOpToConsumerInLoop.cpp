@@ -15,7 +15,6 @@
 //
 //===---------------------------------------------------------------------===//
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
@@ -77,7 +76,7 @@ public:
 
       // If op is sinked into loop but not fused into vf, we will have a
       // performance regression. So we will not sink it in this case.
-      if (!isa<linalg::LinalgOp, hfusion::ElemwiseUnaryOp>(user)) {
+      if (!isa<linalg::LinalgOp>(user)) {
         notFusedCounter++;
       }
     }

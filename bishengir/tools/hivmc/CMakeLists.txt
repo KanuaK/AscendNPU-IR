@@ -23,6 +23,7 @@ set(LIBS
   BiShengIRHFusionDialect
   BiShengIRHFusionTransformOps
   BiShengIRHFusionTransforms
+  BiShengIRCompatHFusion
   BiShengIRHFusionUtils
   BiShengIRHIVMCLib
   BiShengIRHIVMDialect

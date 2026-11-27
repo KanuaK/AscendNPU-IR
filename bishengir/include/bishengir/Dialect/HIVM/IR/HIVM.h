@@ -18,6 +18,8 @@
 #ifndef BISHENGIR_DIALECT_HIVM_IR_HIVM_H
 #define BISHENGIR_DIALECT_HIVM_IR_HIVM_H
 
+#include "bishengir/Interfaces/AtomicMemoryAccess.h"
+
 #include "bishengir/Interfaces/AggregatedOpInterface.h"
 #include "bishengir/Interfaces/CopyOpInterface.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"

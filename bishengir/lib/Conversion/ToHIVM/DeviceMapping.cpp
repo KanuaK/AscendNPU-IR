@@ -240,6 +240,9 @@ struct LowerLinalgGeneric : OpRewritePattern<linalg::GenericOp> {
                                 PatternRewriter &rewriter) const override {
     if (failed(rejectForeignNumericAttrs(op, rewriter)))
       return failure();
+    if (op->hasAttr("GenericAtomicRMW"))
+      return rewriter.notifyMatchFailure(
+          op, "adapter atomic RMW requires the atomic input mapping");
     return bishengir::compute::lowerToScalarLoops(op, rewriter);
   }
 };

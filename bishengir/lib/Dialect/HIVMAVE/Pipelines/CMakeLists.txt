@@ -21,6 +21,5 @@ add_bishengir_dialect_library(MLIRHIVMAVEPipelines
   MLIRFuncDialect
   MLIRPass
   MLIRTransforms
-  BiShengIRHFusionTransforms
   MLIRReconcileUnrealizedCasts
 )

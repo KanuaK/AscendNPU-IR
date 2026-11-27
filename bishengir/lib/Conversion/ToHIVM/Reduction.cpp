@@ -9,6 +9,7 @@
 #include "bishengir/Conversion/Compute/ScalarLoops.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Conversion/ToHIVM/Utils.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
@@ -129,6 +130,94 @@ static bool hasIdentityInit(Value init, ReductionKindInfo reduction) {
   return value == identity;
 }
 
+/// The Triton argmin/argmax adapter supplies an uninitialized value/index
+/// destination. Seed it with the first *actual* input pair. The scalar body
+/// then preserves the source tie break, signedness, NaNs and index values.
+static LogicalResult lowerIndexedReduction(linalg::ReduceOp op,
+                                           PatternRewriter &rewriter) {
+  auto mode = op->getAttrOfType<StringAttr>("reduce_mode");
+  auto inputs = op.getInputs();
+  auto inits = op.getInits();
+  if (!mode || (mode != "min_with_index" && mode != "max_with_index") ||
+      inputs.size() != 2 || inits.size() != 2 || op.getDimensions().size() != 1)
+    return op.emitOpError("unsupported indexed reduction contract");
+  if (!op.hasPureTensorSemantics() || llvm::none_of(inits, [](Value v) {
+        return v.getDefiningOp<tensor::EmptyOp>();
+      }))
+    return bishengir::compute::lowerToScalarLoops(op, rewriter);
+  if (!llvm::all_of(
+          inits, [](Value v) { return v.getDefiningOp<tensor::EmptyOp>(); }) ||
+      getElementTypeOrSelf(inputs[0]) != getElementTypeOrSelf(inits[0]) ||
+      getElementTypeOrSelf(inputs[1]) != getElementTypeOrSelf(inits[1]))
+    return op.emitOpError(
+        "expected paired, type-matched value and index destinations");
+
+  auto source = cast<RankedTensorType>(inputs[0].getType());
+  int64_t axis = op.getDimensions().front();
+  Location loc = op.getLoc();
+  Value zero = rewriter.create<arith::ConstantIndexOp>(loc, 0);
+  Value one = rewriter.create<arith::ConstantIndexOp>(loc, 1);
+  SmallVector<Value> upper;
+  Value extent;
+  for (int64_t dim = 0; dim < source.getRank(); ++dim) {
+    auto size = rewriter.createOrFold<tensor::DimOp>(loc, inputs[0], dim);
+    if (dim == axis)
+      extent = size;
+    else
+      upper.push_back(size);
+  }
+  auto emitNonempty = [&](OpBuilder &b, Location point) {
+    auto nest = scf::buildLoopNest(
+        b, point, SmallVector<Value>(upper.size(), zero), upper,
+        SmallVector<Value>(upper.size(), one), inits,
+        [&](OpBuilder &b, Location p, ValueRange outer,
+            ValueRange destinations) -> scf::ValueVector {
+          auto indices = llvm::to_vector(outer);
+          indices.insert(indices.begin() + axis, zero);
+          auto readPair = [&](OpBuilder &inner, Location loc) {
+            return llvm::map_to_vector(inputs, [&](Value input) -> Value {
+              return inner.create<tensor::ExtractOp>(loc, input, indices);
+            });
+          };
+          SmallVector<Value> first = readPair(b, p);
+          auto fold = b.create<scf::ForOp>(
+              p, one, extent, one, first,
+              [&](OpBuilder &inner, Location loc, Value iv,
+                  ValueRange previous) {
+                indices[axis] = iv;
+                SmallVector<Value> args = readPair(inner, loc);
+                llvm::append_range(args, previous);
+                auto result = bishengir::compute::inlineScalarBody(
+                    inner, op, args, indices);
+                inner.create<scf::YieldOp>(loc, result);
+              });
+          scf::ValueVector outputs;
+          for (auto [value, dest] :
+               llvm::zip_equal(fold.getResults(), destinations))
+            outputs.push_back(
+                b.create<tensor::InsertOp>(p, value, dest, outer));
+          return outputs;
+        });
+    return nest.results;
+  };
+  if (source.isDynamicDim(axis)) {
+    auto condition = rewriter.create<arith::CmpIOp>(
+        loc, arith::CmpIPredicate::ne, extent, zero);
+    auto guarded = rewriter.create<scf::IfOp>(
+        loc, condition,
+        [&](OpBuilder &b, Location p) {
+          b.create<scf::YieldOp>(p, emitNonempty(b, p));
+        },
+        [&](OpBuilder &b, Location p) { b.create<scf::YieldOp>(p, inits); });
+    rewriter.replaceOp(op, guarded.getResults());
+  } else if (source.getDimSize(axis) == 0) {
+    rewriter.replaceOp(op, inits);
+  } else {
+    rewriter.replaceOp(op, emitNonempty(rewriter, loc));
+  }
+  return success();
+}
+
 struct LinalgReduceOpToHIVM : public OpRewritePattern<linalg::ReduceOp> {
   LinalgReduceOpToHIVM(MLIRContext *ctx, bool registerBased)
       : OpRewritePattern<linalg::ReduceOp>(ctx), registerBased(registerBased) {}
@@ -140,6 +229,8 @@ struct LinalgReduceOpToHIVM : public OpRewritePattern<linalg::ReduceOp> {
 
     auto inputs = reduceOp.getInputs();
     auto inits = reduceOp.getInits();
+    if (reduceOp->hasAttr("reduce_mode"))
+      return lowerIndexedReduction(reduceOp, rewriter);
     if (inputs.size() != 1 || inits.size() != 1)
       return bishengir::compute::lowerToScalarLoops(reduceOp, rewriter);
 

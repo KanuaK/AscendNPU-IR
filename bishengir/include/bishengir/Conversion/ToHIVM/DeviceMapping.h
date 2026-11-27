@@ -10,11 +10,13 @@
 #ifndef BISHENGIR_CONVERSION_TOHIVM_DEVICEMAPPING_H
 #define BISHENGIR_CONVERSION_TOHIVM_DEVICEMAPPING_H
 
+#include "mlir/IR/DialectInterface.h"
 #include "llvm/Support/LogicalResult.h"
 #include <memory>
 
 namespace mlir {
 class Operation;
+class NamedAttribute;
 class Pass;
 class ConversionTarget;
 class RewritePatternSet;
@@ -47,18 +49,28 @@ using AddInputPatterns = void (*)(mlir::RewritePatternSet &,
                                   DeviceMappingOptions);
 /// Find the first legacy operation, type, or attribute in a conversion unit.
 /// A null result means the native device mapper can own this input.
-mlir::Operation *findHFusionInput(mlir::Operation *root);
+using ImportableAttribute = bool (*)(mlir::Operation *, mlir::NamedAttribute);
+mlir::Operation *findHFusionInput(mlir::Operation *root,
+                                  ImportableAttribute canImport = nullptr);
+/// An input dialect may provide extra patterns for a mixed conversion unit.
+class DeviceMappingDialectInterface
+    : public mlir::DialectInterface::Base<DeviceMappingDialectInterface> {
+public:
+  explicit DeviceMappingDialectInterface(mlir::Dialect *dialect)
+      : Base(dialect) {}
+  ~DeviceMappingDialectInterface() override;
+  virtual AddInputPatterns getPatterns() const = 0;
+};
 /// Extend the native conversion only when importing another input dialect.
 llvm::LogicalResult lowerToDevice(mlir::Operation *root,
                                   DeviceConversionOptions options,
                                   AddInputPatterns addInputPatterns = nullptr);
 std::unique_ptr<mlir::Pass>
 createStandardToHIVMPass(DeviceConversionOptions options = {});
-/// Select the input patterns from the actual IR. The compiler supplies the
-/// compatibility extension at its integration boundary.
+/// Map ordinary inputs directly. An installed input dialect supplies its
+/// supplemental patterns through DeviceMappingDialectInterface.
 std::unique_ptr<mlir::Pass>
-createMapToDevicePass(DeviceConversionOptions options,
-                      AddInputPatterns compatibility);
+createMapToDevicePass(DeviceConversionOptions options);
 } // namespace bishengir
 
 namespace bishengir::to_hivm {

@@ -18,7 +18,6 @@
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
@@ -427,9 +426,8 @@ static void markBlockifyDMAs(func::FuncOp funcOp, scf::ForOp forOp) {
 // every load in the body.
 static bool needsBlockifyWithoutProgramId(func::FuncOp funcOp) {
   auto result = funcOp.walk([&](Operation *op) {
-    if (isa<hivm::SyncBlockLockOp, hivm::SyncBlockUnlockOp, hivm::AtomicCasOp,
-            hivm::AtomicXchgOp, hivm::AtomicRMWOp, hivm::SetAtomicOp,
-            hfusion::AtomicCasOp, hfusion::AtomicXchgOp, hfusion::AtomicRMWOp>(
+    if (op->hasTrait<::bishengir::AtomicMemoryAccess>() ||
+        isa<hivm::SyncBlockLockOp, hivm::SyncBlockUnlockOp, hivm::SetAtomicOp>(
             op))
       return WalkResult::interrupt();
     if (auto store = dyn_cast<hivm::StoreLikeOpInterface>(op)) {

@@ -26,7 +26,7 @@
 
 using namespace mlir;
 namespace bishengir {
-Operation *findHFusionInput(Operation *root) {
+Operation *findHFusionInput(Operation *root, ImportableAttribute canImport) {
   AttrTypeWalker values;
   auto legacy = [](StringRef name) {
     return name == "hfusion" ? WalkResult::interrupt() : WalkResult::advance();
@@ -44,7 +44,23 @@ Operation *findHFusionInput(Operation *root) {
   Operation *found = nullptr;
   root->walk([&](Operation *op) {
     if (op->getName().getDialectNamespace() == "hfusion" ||
-        values.walk(op->getAttrDictionary()).wasInterrupted() ||
+        llvm::any_of(op->getAttrs(),
+                     [&](NamedAttribute entry) {
+                       if (canImport && canImport(op, entry))
+                         return false;
+                       return entry.getName().strref().starts_with(
+                                  "hfusion.") ||
+                              values.walk(entry.getValue()).wasInterrupted();
+                     }) ||
+        llvm::any_of(
+            op->getRegions(),
+            [&](Region &region) {
+              return llvm::any_of(region.getBlocks(), [&](Block &block) {
+                return llvm::any_of(block.getArgumentTypes(), [&](Type t) {
+                  return values.walk(t).wasInterrupted();
+                });
+              });
+            }) ||
         llvm::any_of(
             op->getResultTypes(),
             [&](Type ty) { return values.walk(ty).wasInterrupted(); }) ||
@@ -59,13 +75,11 @@ Operation *findHFusionInput(Operation *root) {
   return found;
 }
 
-llvm::LogicalResult lowerToDevice(Operation *rootOp,
-                                  DeviceConversionOptions options,
-                                  AddInputPatterns addInputPatterns) {
-  if (!addInputPatterns)
-    if (auto *legacy = findHFusionInput(rootOp))
-      return legacy->emitOpError(
-          "requires HFusion compatibility when mapping this input");
+DeviceMappingDialectInterface::~DeviceMappingDialectInterface() = default;
+
+static LogicalResult runDeviceConversion(Operation *rootOp,
+                                         DeviceConversionOptions options,
+                                         AddInputPatterns addInputPatterns) {
   ModuleOp module = dyn_cast<ModuleOp>(rootOp);
   if (!module)
     module = rootOp->getParentOfType<ModuleOp>();
@@ -114,6 +128,14 @@ llvm::LogicalResult lowerToDevice(Operation *rootOp,
   });
   return success();
 }
+LogicalResult lowerToDevice(Operation *root, DeviceConversionOptions options,
+                            AddInputPatterns extension) {
+  if (!extension)
+    if (auto *legacy = findHFusionInput(root))
+      return legacy->emitOpError(
+          "requires HFusion compatibility when mapping this input");
+  return runDeviceConversion(root, options, extension);
+}
 namespace {
 class StandardToHIVM final
     : public PassWrapper<StandardToHIVM, OperationPass<ModuleOp>> {
@@ -121,10 +143,11 @@ public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(StandardToHIVM)
   StandardToHIVM() = default;
   explicit StandardToHIVM(DeviceConversionOptions options,
-                          AddInputPatterns compat = nullptr)
-      : options(options), compatibility(compat) {}
+                          bool acceptRegisteredInputs = false)
+      : options(options), acceptRegisteredInputs(acceptRegisteredInputs) {}
   StringRef getArgument() const final {
-    return compatibility ? "map-input-to-hivm" : "convert-standard-to-hivm";
+    return acceptRegisteredInputs ? "map-input-to-hivm"
+                                  : "convert-standard-to-hivm";
   }
   StringRef getDescription() const final {
     return "Map standard Linalg computation to Ascend device operations";
@@ -136,23 +159,35 @@ public:
                     tensor::TensorDialect>();
   }
   void runOnOperation() final {
-    auto *legacy = findHFusionInput(getOperation());
-    if (failed(lowerToDevice(getOperation(), options,
-                             legacy ? compatibility : nullptr)))
+    AddInputPatterns extension = nullptr;
+    if (auto *legacy = findHFusionInput(getOperation())) {
+      if (auto *dialect = getContext().getLoadedDialect("hfusion");
+          dialect && acceptRegisteredInputs)
+        if (auto *model =
+                dialect
+                    ->getRegisteredInterface<DeviceMappingDialectInterface>())
+          extension = model->getPatterns();
+      if (!extension) {
+        legacy->emitOpError(
+            "requires HFusion compatibility when mapping this input");
+        return signalPassFailure();
+      }
+    }
+    if (failed(runDeviceConversion(getOperation(), options, extension)))
       signalPassFailure();
   }
 
 private:
   DeviceConversionOptions options;
-  AddInputPatterns compatibility = nullptr;
+  bool acceptRegisteredInputs = false;
 };
 } // namespace
 std::unique_ptr<Pass>
 createStandardToHIVMPass(DeviceConversionOptions options) {
   return std::make_unique<StandardToHIVM>(options);
 }
-std::unique_ptr<Pass> createMapToDevicePass(DeviceConversionOptions options,
-                                            AddInputPatterns compatibility) {
-  return std::make_unique<StandardToHIVM>(options, compatibility);
+std::unique_ptr<Pass> createMapToDevicePass(DeviceConversionOptions options) {
+  return std::make_unique<StandardToHIVM>(options,
+                                          /*acceptRegisteredInputs=*/true);
 }
 } // namespace bishengir

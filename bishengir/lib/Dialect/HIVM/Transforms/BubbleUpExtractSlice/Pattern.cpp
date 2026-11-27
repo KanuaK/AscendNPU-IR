@@ -1807,7 +1807,8 @@ VInterleaveBubbleUpStrategy::execute(tensor::ExtractSliceOp sliceOp,
   SmallVector<OpFoldResult> newSizesEmpty(sliceSizes.begin(),
                                           sliceSizes.end() - 1);
   newSizes.push_back(rewriter.getIndexAttr(1));
-  newSizesEmpty.push_back(rewriter.getIndexAttr(2));
+  newSizesEmpty.push_back(
+      rewriter.getIndexAttr(vinterleaveOp.getInterleaveChannelNums()));
 
   // Create the new sliceOp for every input of vinterleaveOp
   SmallVector<Value> slicedInputs;
@@ -1830,7 +1831,7 @@ VInterleaveBubbleUpStrategy::execute(tensor::ExtractSliceOp sliceOp,
   rewriter.setInsertionPoint(vinterleaveOp);
   auto newInterleaveOp = rewriter.create<hivm::VInterleaveOp>(
       vinterleaveOp.getLoc(), sliceOp.getResultType(), ValueRange(slicedInputs),
-      newEmptyOp, hfusion::InterleaveOp::getInterLeaveChannelNums());
+      newEmptyOp, vinterleaveOp.getInterleaveChannelNums());
 
   rewriter.replaceOp(sliceOp, newInterleaveOp);
 

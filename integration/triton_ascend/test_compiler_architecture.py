@@ -1,6 +1,6 @@
 """Run explicitly on an Ascend device with the candidate bishengir-compile.
 
-Set ASCENDNPU_IR_COMPILER to its absolute path and use a fresh TRITON_CACHE_DIR.
+Set ASCENDNPU_IR_COMPILER to the absolute path selected by Triton.
 """
 
 import os
@@ -14,7 +14,7 @@ import triton.language as tl
 
 
 @pytest.fixture(scope="module", autouse=True)
-def candidate_compiler():
+def candidate_compiler(tmp_path_factory):
     from triton.backends.ascend.utils import _get_npucompiler_path
 
     expected = Path(os.environ["ASCENDNPU_IR_COMPILER"]).resolve(strict=True)
@@ -22,6 +22,10 @@ def candidate_compiler():
     assert actual == expected, f"Triton selected {actual}, expected {expected}"
     assert torch.npu.is_available()
     torch.manual_seed(2026)
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("TRITON_CACHE_DIR", str(tmp_path_factory.mktemp("triton-cache")))
+        env.setenv("TRITON_ALWAYS_COMPILE", "1")
+        yield
 
 
 @triton.jit
@@ -48,6 +52,14 @@ def softmax_kernel(x, out, cols: tl.constexpr, block: tl.constexpr):
     exponent = tl.exp(value - tl.max(value, axis=0))
     result = exponent / tl.sum(exponent, axis=0)
     tl.store(out + row * cols + col, result, mask=col < cols)
+
+
+@triton.jit
+def argmax_kernel(x, out, cols: tl.constexpr, block: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, block)
+    value = tl.load(x + row * cols + col, mask=col < cols, other=-2147483648)
+    tl.store(out + row, tl.argmax(value, axis=0, tie_break_left=True))
 
 
 @triton.jit
@@ -83,6 +95,13 @@ def test_softmax():
     out = torch.empty_like(x, device="npu")
     softmax_kernel[(37,)](x.npu(), out, 200, 256)
     torch.testing.assert_close(out.cpu(), x.softmax(dim=1), rtol=1e-4, atol=1e-5)
+
+
+def test_argmax_ties_and_negative_values():
+    x = torch.tensor([[-9, -2, -2, -7, -3], [-4, -7, -3, -1, -1]], dtype=torch.int32)
+    out = torch.empty(2, dtype=torch.int32, device="npu")
+    argmax_kernel[(2,)](x.npu(), out, 5, 8)
+    torch.testing.assert_close(out.cpu(), x.argmax(dim=1).int())
 
 
 def test_gemm():

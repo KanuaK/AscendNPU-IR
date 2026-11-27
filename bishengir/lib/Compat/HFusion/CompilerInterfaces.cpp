@@ -1,4 +1,5 @@
-//===- NumericCastCompat.cpp - Legacy HFusion cast attr compat ------------===//
+//===- CompilerInterfaces.cpp - Legacy HFusion dialect interfaces
+//------------===//
 //
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,7 +16,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Dialect/HFusion/Transforms/NumericCastCompat.h"
+#include "bishengir/Compat/HFusion/CompilerInterfaces.h"
+#include "bishengir/Compat/HFusion/DeviceMapping.h"
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
@@ -24,6 +26,15 @@
 using namespace mlir;
 
 namespace {
+
+class HFusionDeviceMapping final
+    : public bishengir::DeviceMappingDialectInterface {
+public:
+  using DeviceMappingDialectInterface::DeviceMappingDialectInterface;
+  bishengir::AddInputPatterns getPatterns() const override {
+    return bishengir::compat::populateHFusionToHIVM;
+  }
+};
 
 class HFusionNumericCastAttrInterface final
     : public hivm::NumericCastAttrInterface {
@@ -79,9 +90,10 @@ public:
 
 } // namespace
 
-void mlir::hfusion::registerNumericCastCompatExtension(
+void bishengir::compat::registerHFusionCompilerInterfaces(
     DialectRegistry &registry) {
   registry.addExtension(+[](MLIRContext *, hfusion::HFusionDialect *dialect) {
-    dialect->addInterfaces<HFusionNumericCastAttrInterface>();
+    dialect->addInterfaces<HFusionNumericCastAttrInterface,
+                           HFusionDeviceMapping>();
   });
 }

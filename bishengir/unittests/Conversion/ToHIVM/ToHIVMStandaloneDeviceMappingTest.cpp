@@ -114,6 +114,7 @@ module {
 )mlir";
 
   auto module = parseModule(ctx, kIR);
+  ASSERT_TRUE(module);
   ASSERT_TRUE(succeeded(
       runStandaloneMapping(*module, bishengir::DeviceMappingOptions{})));
   EXPECT_TRUE(succeeded(verify(*module)));
@@ -151,6 +152,7 @@ module {
 )mlir";
 
   auto regMod = parseModule(ctx, kIR);
+  ASSERT_TRUE(regMod);
   bishengir::DeviceMappingOptions regOpts;
   regOpts.registerBased = true;
   ASSERT_TRUE(succeeded(runStandaloneMapping(*regMod, regOpts)));
@@ -160,6 +162,7 @@ module {
   regMod->walk([](hivm::VMinOp op) { EXPECT_FALSE(op.getIsSigned()); });
 
   auto memMod = parseModule(ctx, kIR);
+  ASSERT_TRUE(memMod);
   bishengir::DeviceMappingOptions memOpts;
   memOpts.registerBased = false;
   ASSERT_TRUE(succeeded(runStandaloneMapping(*memMod, memOpts)));
@@ -183,11 +186,11 @@ module {
   func.func @reduce_maxui(%src: tensor<8x16xi32>, %init: tensor<8xi32>) -> tensor<8xi32> {
     %neutral = arith.constant 0 : i32
     %zeros = linalg.fill ins(%neutral : i32) outs(%init : tensor<8xi32>) -> tensor<8xi32>
-    %0 = linalg.reduce ins(%src : tensor<8x16xi32>) outs(%zeros : tensor<8xi32>) dimensions = [1]
+    %0 = linalg.reduce ins(%src : tensor<8x16xi32>) outs(%zeros : tensor<8xi32>) dimensions = [1] {already_initialize_init}
       (%in: i32, %acc: i32) {
         %m = arith.maxui %in, %acc : i32
         linalg.yield %m : i32
-      } {already_initialize_init}
+      }
     return %0 : tensor<8xi32>
   }
 }
@@ -195,6 +198,7 @@ module {
 
   // Unsigned integer reduction succeeds on register-based targets.
   auto regMod = parseModule(ctx, kMaxUIReduce);
+  ASSERT_TRUE(regMod);
   bishengir::DeviceMappingOptions regOpts;
   regOpts.registerBased = true;
   ASSERT_TRUE(succeeded(runStandaloneMapping(*regMod, regOpts)));
@@ -208,6 +212,7 @@ module {
 
   // MemBase keeps unsigned comparisons in the scalar region.
   auto memMod = parseModule(ctx, kMaxUIReduce);
+  ASSERT_TRUE(memMod);
   bishengir::DeviceMappingOptions memOpts;
   memOpts.registerBased = false;
   ASSERT_TRUE(succeeded(runStandaloneMapping(*memMod, memOpts)));
@@ -229,6 +234,7 @@ module {
 )mlir";
 
   auto mixedReduceMod = parseModule(ctx, kMixedPrecisionReduce);
+  ASSERT_TRUE(mixedReduceMod);
   ASSERT_TRUE(succeeded(runStandaloneMapping(*mixedReduceMod, regOpts)));
   EXPECT_EQ(countOps<arith::ExtFOp>(*mixedReduceMod), 1u);
   EXPECT_EQ(countOps<arith::AddFOp>(*mixedReduceMod), 1u);
@@ -245,6 +251,7 @@ module {
 )mlir";
 
   auto mixedElemMod = parseModule(ctx, kMixedPrecisionElemwise);
+  ASSERT_TRUE(mixedElemMod);
   ASSERT_TRUE(succeeded(runStandaloneMapping(*mixedElemMod, memOpts)));
   EXPECT_EQ(countOps<arith::ExtFOp>(*mixedElemMod), 2u);
   EXPECT_EQ(countOps<arith::AddFOp>(*mixedElemMod), 1u);
@@ -271,6 +278,7 @@ module {
 )mlir";
 
   auto coreMod = parseModule(ctx, kCoreOpIR);
+  ASSERT_TRUE(coreMod);
   bishengir::DeviceMappingOptions coreOpts{bishengir::MatmulMapping::CoreOp,
                                            /*registerBased=*/false};
   ASSERT_TRUE(succeeded(runStandaloneMapping(*coreMod, coreOpts)));
@@ -303,6 +311,7 @@ module {
 )mlir";
 
   auto macroMemMod = parseModule(ctx, kMacroIR);
+  ASSERT_TRUE(macroMemMod);
   bishengir::DeviceMappingOptions macroMemOpts{
       bishengir::MatmulMapping::MacroInstruction, /*registerBased=*/false};
   ASSERT_TRUE(succeeded(runStandaloneMapping(*macroMemMod, macroMemOpts)));
@@ -318,9 +327,11 @@ module {
       ++sawHF32;
     if (auto cst =
             mmad.getInitCondition().getDefiningOp<arith::ConstantIntOp>()) {
-      if (cst.value() == 0)
+      APInt bit = cast<IntegerAttr>(cst.getValue()).getValue();
+      ASSERT_EQ(bit.getBitWidth(), 1u);
+      if (bit.isZero())
         ++sawFalseInit;
-      else if (cst.value() == 1)
+      else if (bit.isOne())
         ++sawTrueInit;
     }
   });
@@ -331,6 +342,7 @@ module {
   // On register-based targets, transpose is emitted as hivm.hir.vtranspose and
   // not absorbed into a_transpose.
   auto macroRegMod = parseModule(ctx, kMacroIR);
+  ASSERT_TRUE(macroRegMod);
   bishengir::DeviceMappingOptions macroRegOpts{
       bishengir::MatmulMapping::MacroInstruction, /*registerBased=*/true};
   ASSERT_TRUE(succeeded(runStandaloneMapping(*macroRegMod, macroRegOpts)));
@@ -353,6 +365,7 @@ module {
 )mlir";
 
   auto unsignedMatmulMod = parseModule(ctx, kUnsignedIntMatmul);
+  ASSERT_TRUE(unsignedMatmulMod);
   EXPECT_TRUE(failed(runStandaloneMapping(*unsignedMatmulMod, macroMemOpts)));
 }
 
@@ -374,6 +387,7 @@ module {
 )mlir";
 
   auto module = parseModule(ctx, kForeignAttrIR);
+  ASSERT_TRUE(module);
   EXPECT_TRUE(
       failed(runStandaloneMapping(*module, bishengir::DeviceMappingOptions{})));
 }
@@ -416,7 +430,9 @@ module {
                                       /*registerBased=*/false});
 
   auto regMod = parseModule(ctx, kReduceMaxUI);
+  ASSERT_TRUE(regMod);
   auto memMod = parseModule(ctx, kReduceMaxUI);
+  ASSERT_TRUE(memMod);
   EXPECT_TRUE(succeeded(
       applyPartialConversion(*regMod, regTarget, std::move(regPatterns))));
   EXPECT_TRUE(failed(

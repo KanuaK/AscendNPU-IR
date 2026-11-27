@@ -22,7 +22,6 @@
   MLIRFuncToLLVM
   BiShengIRHACCDialect
   BiShengIRHACCUtils
-  BiShengIRHFusionDialect
   BiShengIRHIVMDialect
   BiShengIRHIVMTransforms
   MLIRLLVMDialect

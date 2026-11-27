@@ -15,11 +15,11 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Compat/HFusion/CompilerInterfaces.h"
 #include "bishengir/Conversion/ArithToHIVMAVE/ArithToHIVMAVE.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
-#include "bishengir/Dialect/HFusion/Transforms/NumericCastCompat.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
 #include "bishengir/Dialect/HIVMAVE/IR/HIVMAVE.h"
@@ -67,7 +67,8 @@ TEST(ArithToHIVMAVECompatTest, LegacyHFusionAttrsRequireCompatExtension) {
                   annotation::AnnotationDialect, hacc::HACCDialect,
                   hfusion::HFusionDialect, hivm::HIVMDialect,
                   hivmave::AVEDialect>();
-  // Deliberately omit hfusion::registerNumericCastCompatExtension(registry).
+  // Deliberately omit
+  // bishengir::compat::registerHFusionCompilerInterfaces(registry).
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
 
@@ -94,7 +95,7 @@ TEST(ArithToHIVMAVECompatTest, CompatExtensionDecodesLegacyHFusionAttrs) {
                   annotation::AnnotationDialect, hacc::HACCDialect,
                   hfusion::HFusionDialect, hivm::HIVMDialect,
                   hivmave::AVEDialect>();
-  hfusion::registerNumericCastCompatExtension(registry);
+  bishengir::compat::registerHFusionCompilerInterfaces(registry);
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
 

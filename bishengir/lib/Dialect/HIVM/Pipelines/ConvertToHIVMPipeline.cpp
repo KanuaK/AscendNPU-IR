@@ -16,7 +16,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/Pipelines/ConvertToHIVMPipeline.h"
-#include "bishengir/Compat/HFusion/DeviceMapping.h"
 #include "bishengir/Conversion/Passes.h"
 #include "bishengir/Conversion/ProtonToHIVM/ProtonToHIVM.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
@@ -41,8 +40,7 @@ void buildConvertToHIVMPipeline(OpPassManager &pm,
   device.disableSizeAlignForCast = options.disableSizeAlignForCast;
   if (options.enableRegBaseHIVMPipe)
     pm.nest<func::FuncOp>().addPass(createCanonicalizerPass());
-  pm.addPass(::bishengir::createMapToDevicePass(
-      device, ::bishengir::compat::populateHFusionToHIVM));
+  pm.addPass(::bishengir::createMapToDevicePass(device));
   if (options.enableTritonKernelCompile) {
     pm.nest<func::FuncOp>().addPass(createTritonGlobalKernelArgsToHIVMOpPass());
   }

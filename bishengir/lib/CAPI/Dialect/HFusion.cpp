@@ -16,19 +16,19 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir-c/Dialect/HFusion.h"
+#include "bishengir/Compat/HFusion/CompilerInterfaces.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
-#include "bishengir/Dialect/HFusion/Transforms/NumericCastCompat.h"
 #include "mlir/CAPI/Registration.h"
 
 namespace {
 void insertHFusion(MlirDialectRegistry registry) {
   auto *native = unwrap(registry);
   native->insert<mlir::hfusion::HFusionDialect>();
-  mlir::hfusion::registerNumericCastCompatExtension(*native);
+  bishengir::compat::registerHFusionCompilerInterfaces(*native);
 }
 MlirDialect loadHFusion(MlirContext ctx) {
   mlir::DialectRegistry registry;
-  mlir::hfusion::registerNumericCastCompatExtension(registry);
+  bishengir::compat::registerHFusionCompilerInterfaces(registry);
   unwrap(ctx)->appendDialectRegistry(registry);
   return wrap(unwrap(ctx)->getOrLoadDialect<mlir::hfusion::HFusionDialect>());
 }

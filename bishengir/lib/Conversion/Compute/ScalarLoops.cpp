@@ -33,6 +33,27 @@ SmallVector<Value> projectIndices(OpBuilder &b, Location loc, AffineMap map,
 }
 } // namespace
 
+SmallVector<Value> bishengir::compute::inlineScalarBody(OpBuilder &builder,
+                                                        linalg::LinalgOp op,
+                                                        ValueRange arguments,
+                                                        ValueRange indices) {
+  Block &body = op->getRegion(0).front();
+  IRMapping mapping;
+  for (auto [argument, value] : llvm::zip_equal(body.getArguments(), arguments))
+    if (value)
+      mapping.map(argument, value);
+  for (Operation &scalar : body.without_terminator()) {
+    if (auto index = dyn_cast<linalg::IndexOp>(scalar)) {
+      mapping.map(index.getResult(), indices[index.getDim()]);
+      continue;
+    }
+    builder.clone(scalar, mapping);
+  }
+  return llvm::map_to_vector(body.getTerminator()->getOperands(), [&](Value v) {
+    return mapping.lookupOrDefault(v);
+  });
+}
+
 LogicalResult
 bishengir::compute::lowerToScalarLoops(linalg::LinalgOp op,
                                        PatternRewriter &rewriter) {
@@ -59,7 +80,7 @@ bishengir::compute::lowerToScalarLoops(linalg::LinalgOp op,
       [&](OpBuilder &b, Location point, ValueRange ivs,
           ValueRange carried) -> scf::ValueVector {
         Block &body = op->getRegion(0).front();
-        IRMapping mapping;
+        SmallVector<Value> arguments(body.getNumArguments());
         SmallVector<SmallVector<Value>> destIndices;
         for (OpOperand &operand : op->getOpOperands()) {
           unsigned pos = operand.getOperandNumber();
@@ -80,20 +101,11 @@ bishengir::compute::lowerToScalarLoops(linalg::LinalgOp op,
             else
               value = b.create<memref::LoadOp>(point, value, indices);
           }
-          mapping.map(arg, value);
-        }
-        for (Operation &scalar : body.without_terminator()) {
-          if (auto index = dyn_cast<linalg::IndexOp>(scalar)) {
-            mapping.map(index.getResult(), ivs[index.getDim()]);
-            continue;
-          }
-          // Nested Linalg regions own their own index operations.
-          b.clone(scalar, mapping);
+          arguments[pos] = value;
         }
         scf::ValueVector results;
-        for (auto [i, value] :
-             llvm::enumerate(body.getTerminator()->getOperands())) {
-          auto next = mapping.lookupOrDefault(value);
+        for (auto [i, next] :
+             llvm::enumerate(inlineScalarBody(b, op, arguments, ivs))) {
           if (tensors)
             results.push_back(b.create<tensor::InsertOp>(
                 point, next, carried[i], destIndices[i]));

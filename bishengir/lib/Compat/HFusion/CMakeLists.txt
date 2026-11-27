@@ -1,4 +1,5 @@
 add_bishengir_library(BiShengIRCompatHFusion
+  CompilerInterfaces.cpp
   DeviceMapping.cpp
   Matmul.cpp
   Reduction.cpp

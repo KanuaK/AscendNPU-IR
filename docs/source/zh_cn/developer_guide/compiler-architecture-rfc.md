@@ -1,6 +1,6 @@
 # AscendNPU-IR 的编译需求与重构设计
 
-讨论稿 v0.6 · 2026-11-27。上游依据为 GitCode master `9cadf481`，重构分支为个人 GitHub fork 的 `refactor/compiler-architecture`。文中标有链接的用例可在该版源码中核对，模块划分及其验收条件是本稿的设计建议。[上游版本][revision] · [重构仓库][fork]
+讨论稿 v0.7 · 2026-11-28。上游依据为 GitCode master `9cadf481`，重构分支为个人 GitHub fork 的 `refactor/compiler-architecture`。文中标有链接的用例可在该版源码中核对，第 2–4 节给出设计和验收条件，4.4 列出本分支已经接入的部分。[上游版本][revision] · [重构仓库][fork]
 
 ## 1. 重构的背景与动机
 
@@ -174,6 +174,19 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 依赖方向由这些接口决定。`Compiler/` 组合各转换，转换读取方言接口、目标表和只读分析。输入兼容、工具及可选扩展从外层接入。设备转换可以直接以 `ModuleOp`、`func.func` 或循环为入口，调用方无需构造整条编译链或加载 HFusion 才能测试一个规划器。
 
 建议先用三条短链检验架构。第一条用预分块逐元素 kernel 串起 buffer、流水、同步和 workspace 回调。第二条用动态 shape 的图融合 kernel 校对多种 tiling、尾块和 Host 分派。第三条用带向量后处理的矩阵乘检验两类目标的跨核通路，并在支持的目标上单独开关 VF 融合。每条先检查本节列出的模块结果，再把生成的对象交给现有调用方在相应设备上运行。评估优化时固定目标、形状、数值模式和工具链，记录输出、相关 IR 指标和重复测得的设备耗时。这些是重构实现后的验收用例。
+
+### 4.4 当前分支接入了哪些模块
+
+以 Triton 的行归约为例，前端产生预分块的张量、访问掩码和带初值的 `linalg.reduce`。编译入口检查模块能否走标准路径，Triton 适配器处理 kernel 参数与屏障，设备映射读取归约的初值和 combiner。初值是求和单位元且归约维静态非空时可生成 `hivm.hir.vreduce`。初值来自调用者时，循环从该值累加。这样可以用一段 IR 单独测归约语义，也可以用真实 Triton kernel 验证同一转换。[输入判定](../../../../bishengir/lib/Compiler/InputPipeline.cpp) · [设备映射](../../../../bishengir/lib/Conversion/ToHIVM/Reduction.cpp) · [归约用例](../../../../bishengir/test/Conversion/ToHIVM/reduction-accumulators.mlir)
+
+| 已接入的环节 | 代码和可单独观察的结果 |
+| --- | --- |
+| 入口、数值与矩阵映射（F01–F03、F05） | 标准输入导入 kernel ABI，把张量算术转成 Linalg，按设备能力映射矩阵和向量操作。旧前端可以给浮点缩窄附加 RINT 提示，标准路径将其转成 `arith.truncf` 的就近偶数舍入。专用舍入与饱和由有 verifier 的 `hivm.hir.device_cast` 保留。[标准与混合输入单测](../../../../bishengir/unittests/Conversion/ToHIVM) · [数值 lowering 用例](../../../../bishengir/test/Conversion/ArithToHIVMAVE) |
+| 分核、VF、流水、分配与同步（F07、F09–F12，P04、P08、P10–P11） | V1/V2 管线调用公共阶段构造器。分核处理 AIC/AIV 与核数比例，VF 合并检查符号可见性，流水调度器输出顺序与跨迭代依赖，存储规划检查带 stride 的占用与生命周期，图同步求解器使用切片相交判定。可分别检查调度结果、字节跨度与事件。[转换模块](../../../../bishengir/lib/Transforms) · [模块单测](../../../../bishengir/unittests/Transforms) |
+| workspace 与设备文件（F13–F14） | Host 回调和 Device 取址按同一入口计算 workspace 大小，覆盖混合核公共区、私有区和旋转槽。设备链接成功后才发布目标文件。[workspace 用例](../../../../bishengir/test/Conversion/LowerMemRefExt) · [链接器单测](../../../../bishengir/unittests/Target/CodeGen) |
+| 调用方验收 | Triton-Ascend 用例显式核对实际加载的候选编译器，以独立缓存编译，设备返回值与 CPU 参考对比。用例包含非整块加法、行求和、softmax、带并列值的 argmax、矩阵乘。[设备用例](../../../../integration/triton_ascend/test_compiler_architecture.py) |
+
+HFusion 迁移从预分块 SIMD 入口开始。符合标准输入条件时，设备映射可独立链接，950 默认选用 V2。现有 Triton 传入的编译选项继续有效。遇到旧算子、尚未迁移的属性或图分块时，编译器走兼容入口。当前整套 CLI 仍然链接 HFusion，图融合、Host tiling、历史 950 V1 和部分 CPU 执行转换仍使用它的实现。第 3.3 节的整产品关闭兼容库验收仍待完成。自定义算子、通信与观测沿用原有实现。[兼容接口](../../../../bishengir/lib/Compat/HFusion/CompilerInterfaces.cpp) · [图变换](../../../../bishengir/lib/Transforms/Tensor/KernelTransforms.cpp) · [Host tiling](../../../../bishengir/lib/Target/ABI/Tiling.cpp)
 
 [revision]: https://gitcode.com/Ascend/AscendNPU-IR/commit/9cadf4810d8f569512eccd46015ab2793e3e8c1d
 [fork]: https://github.com/KanuaK/AscendNPU-IR/tree/refactor/compiler-architecture

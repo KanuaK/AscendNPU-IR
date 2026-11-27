@@ -18,6 +18,8 @@
 #ifndef BISHENGIR_DIALECT_HFUSION_IR_HFUSION_H
 #define BISHENGIR_DIALECT_HFUSION_IR_HFUSION_H
 
+#include "bishengir/Interfaces/AtomicMemoryAccess.h"
+
 #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
 #include "mlir/Dialect/Mesh/IR/MeshDialect.h"
 #endif

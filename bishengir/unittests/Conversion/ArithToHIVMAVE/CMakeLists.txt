@@ -36,7 +36,7 @@ target_link_libraries(BiShengIRArithToHIVMAVECompatTests PRIVATE
   BiShengIRAnnotationDialect
   BiShengIRHACCDialect
   BiShengIRHFusionDialect
-  BiShengIRHFusionTransforms
+  BiShengIRCompatHFusion
   BiShengIRHIVMDialect
   MLIRAVEDialect
   MLIRAVEUtils

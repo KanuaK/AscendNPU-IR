@@ -16,7 +16,6 @@
 #include "bishengir/Conversion/HACCToLLVM/GetOrCreateUtils.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
 #include "llvm/ADT/TypeSwitch.h"

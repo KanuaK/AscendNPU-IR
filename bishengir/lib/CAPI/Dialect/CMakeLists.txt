@@ -35,6 +35,7 @@ add_mlir_public_c_api_library(BiShengIRCAPIHFusion
   MLIRCAPIIR
   BiShengIRHFusionDialect
   BiShengIRHFusionTransforms
+  BiShengIRCompatHFusion
   MLIRPass
 )
 
