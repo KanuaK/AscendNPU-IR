@@ -19,6 +19,10 @@ class LinalgOp;
 }
 } // namespace mlir
 namespace bishengir::compute {
+/// Named Linalg operations can carry a custom scalar region in generic
+/// assembly. Check the actual SSA against the named operation's definition
+/// before replacing the region with a hardware instruction.
+bool hasCanonicalScalarBody(mlir::linalg::LinalgOp op);
 /// Clone a verified Linalg scalar body at a loop point. The caller provides
 /// its input/accumulator arguments and the induction variables for
 /// linalg.index.

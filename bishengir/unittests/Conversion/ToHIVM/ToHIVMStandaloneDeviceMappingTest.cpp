@@ -351,7 +351,8 @@ module {
   macroRegMod->walk(
       [](hivm::MmadL1Op mmad) { EXPECT_FALSE(mmad->hasAttr("a_transpose")); });
 
-  // Unsigned cast on signless integer matmul must fail explicitly.
+  // MMAD consumes signed inputs on this target. Preserve unsigned extension in
+  // the original scalar region.
   constexpr StringLiteral kUnsignedIntMatmul = R"mlir(
 module {
   func.func @unsigned_int_matmul(%a: tensor<16x32xi8>, %b: tensor<32x64xi8>,
@@ -366,7 +367,98 @@ module {
 
   auto unsignedMatmulMod = parseModule(ctx, kUnsignedIntMatmul);
   ASSERT_TRUE(unsignedMatmulMod);
-  EXPECT_TRUE(failed(runStandaloneMapping(*unsignedMatmulMod, macroMemOpts)));
+  ASSERT_TRUE(
+      succeeded(runStandaloneMapping(*unsignedMatmulMod, macroMemOpts)));
+  EXPECT_EQ(countOps<hivm::MmadL1Op>(*unsignedMatmulMod), 0u);
+  EXPECT_EQ(countOps<arith::ExtUIOp>(*unsignedMatmulMod), 2u);
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest,
+     ModifiedNamedBodiesKeepTheActualArithmetic) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+  auto module = parseModule(ctx, R"mlir(
+    func.func @changed(%a: tensor<4x4xf32>, %b: tensor<4x4xf32>,
+                       %acc: tensor<4x4xf32>) -> tensor<4x4xf32> {
+      %mm = linalg.matmul ins(%a, %b : tensor<4x4xf32>, tensor<4x4xf32>)
+          outs(%acc : tensor<4x4xf32>) -> tensor<4x4xf32>
+      %sum = linalg.elemwise_binary {fun = #linalg.binary_fn<add>}
+          ins(%mm, %b : tensor<4x4xf32>, tensor<4x4xf32>)
+          outs(%acc : tensor<4x4xf32>) -> tensor<4x4xf32>
+      return %sum : tensor<4x4xf32>
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  auto negateInput = [](Operation *op) {
+    OpBuilder builder(op);
+    op->setOperand(
+        0, builder.create<arith::NegFOp>(op->getLoc(), op->getOperand(0)));
+  };
+  module->walk([&](arith::MulFOp op) { negateInput(op); });
+  module->walk([&](arith::AddFOp op) {
+    if (op->getParentOfType<linalg::ElemwiseBinaryOp>())
+      negateInput(op);
+  });
+  ASSERT_TRUE(succeeded(verify(*module)));
+  ASSERT_TRUE(succeeded(runStandaloneMapping(
+      *module, {bishengir::MatmulMapping::MacroInstruction, false})));
+  EXPECT_EQ(countOps<hivm::MmadL1Op>(*module), 0u);
+  EXPECT_EQ(countOps<hivm::VAddOp>(*module), 0u);
+  EXPECT_EQ(countOps<arith::NegFOp>(*module), 2u);
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest,
+     ExplicitMapsReachDeviceAndScalarContractions) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+  auto module = parseModule(ctx, R"mlir(
+    #at = affine_map<(m,n,k) -> (k,m)>
+    #b = affine_map<(m,n,k) -> (k,n)>
+    #c = affine_map<(m,n,k) -> (m,n)>
+    module {
+      func.func @hardware(%a: tensor<4x4xf16>, %b: tensor<4x4xf16>,
+                          %c: tensor<4x4xf32>) -> tensor<4x4xf32> {
+        %r = linalg.matmul {indexing_maps = [#at, #b, #c]}
+            ins(%a, %b : tensor<4x4xf16>, tensor<4x4xf16>)
+            outs(%c : tensor<4x4xf32>) -> tensor<4x4xf32>
+        return %r : tensor<4x4xf32>
+      }
+      func.func @scalar(%a: tensor<4x4xi8>, %b: tensor<4x4xi8>,
+                        %c: tensor<4x4xi32>) -> tensor<4x4xi32> {
+        %r = linalg.matmul {indexing_maps = [#at, #b, #c], cast = #linalg.type_fn<cast_unsigned>}
+            ins(%a, %b : tensor<4x4xi8>, tensor<4x4xi8>)
+            outs(%c : tensor<4x4xi32>) -> tensor<4x4xi32>
+        return %r : tensor<4x4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(succeeded(runStandaloneMapping(
+      *module, {bishengir::MatmulMapping::MacroInstruction, false})));
+  ASSERT_TRUE(succeeded(verify(*module)));
+  ASSERT_EQ(countOps<hivm::MmadL1Op>(*module), 1u);
+  module->walk(
+      [](hivm::MmadL1Op mm) { EXPECT_TRUE(mm->hasAttr("a_transpose")); });
+  auto function = module->lookupSymbol<func::FuncOp>("scalar");
+  unsigned reads = 0;
+  function.walk([&](tensor::ExtractOp load) {
+    if (load.getTensor() != function.getArgument(0))
+      return;
+    ++reads;
+    auto k = load->getParentOfType<scf::ForOp>();
+    ASSERT_TRUE(k);
+    auto n = k->getParentOfType<scf::ForOp>();
+    ASSERT_TRUE(n);
+    auto m = n->getParentOfType<scf::ForOp>();
+    ASSERT_TRUE(m);
+    EXPECT_EQ(load.getIndices()[0], k.getInductionVar());
+    EXPECT_EQ(load.getIndices()[1], m.getInductionVar());
+  });
+  EXPECT_EQ(reads, 1u);
 }
 
 TEST(ToHIVMStandaloneDeviceMappingTest, ForeignNumericAttrRejectedStandalone) {

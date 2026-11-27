@@ -11,7 +11,6 @@
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
 #include "bishengir/Frontend/TritonKernel.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -63,48 +62,6 @@ static bool isReshapeShape(arith::ConstantOp op) {
          });
 }
 
-// Existing Triton wheels attach this legacy hint to a narrowing dot result.
-// For IEEE f16/bf16/f32/f64, widening is exact and RTNE narrowing is standard
-// Arith.
-static bool canImportRoundHint(Operation *op, NamedAttribute entry) {
-  if (entry.getName() != "round_mode" ||
-      entry.getValue().getDialect().getNamespace() != "hfusion" ||
-      !isa<arith::ExtFOp, arith::TruncFOp>(op) ||
-      hivm::decodeNumericRoundModeAttr(entry.getValue()) !=
-          hivm::RoundMode::RINT)
-    return false;
-  auto ordinaryFloat = [](Type type) {
-    auto t = getElementTypeOrSelf(type);
-    return t.isF16() || t.isBF16() || t.isF32() || t.isF64();
-  };
-  if (!ordinaryFloat(op->getOperand(0).getType()) ||
-      !ordinaryFloat(op->getResult(0).getType()))
-    return false;
-  if (auto trunc = dyn_cast<arith::TruncFOp>(op))
-    if (auto mode = trunc.getRoundingmode();
-        mode && *mode != arith::RoundingMode::to_nearest_even)
-      return false;
-  auto saturate = op->getAttr(hivm::kCastEnableSaturateAttrName);
-  return (!saturate ||
-          (isa<BoolAttr>(saturate) && !cast<BoolAttr>(saturate).getValue())) &&
-         !op->hasAttr(hivm::kCastEnableOverflowAttrName);
-}
-
-static void importRoundHints(ModuleOp module) {
-  module.walk([](Operation *op) {
-    Attribute attr = op->getAttr("round_mode");
-    if (!attr ||
-        !canImportRoundHint(
-            op, NamedAttribute(StringAttr::get(op->getContext(), "round_mode"),
-                               attr)))
-      return;
-    if (auto trunc = dyn_cast<arith::TruncFOp>(op))
-      trunc.setRoundingmodeAttr(arith::RoundingModeAttr::get(
-          op->getContext(), arith::RoundingMode::to_nearest_even));
-    op->removeAttr("round_mode");
-  });
-}
-
 class ImportStandardKernel final
     : public PassWrapper<ImportStandardKernel, OperationPass<ModuleOp>> {
 public:
@@ -126,7 +83,7 @@ public:
                          "standard operations");
       return signalPassFailure();
     }
-    importRoundHints(module);
+    frontend::importTritonComputeHints(module);
     RewritePatternSet patterns(&getContext());
     addCompute(patterns);
     ConversionTarget target(getContext());
@@ -178,7 +135,7 @@ private:
 } // namespace
 
 bool canImportStandardKernel(ModuleOp module) {
-  if (findHFusionInput(module, canImportRoundHint))
+  if (findHFusionInput(module, frontend::canImportTritonComputeAttribute))
     return false;
   RewritePatternSet patterns(module.getContext());
   addCompute(patterns);

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/Compute/ScalarLoops.h"
+#include "bishengir/Conversion/Compute/TensorCompute.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Conversion/ToHIVM/Utils.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -28,6 +29,7 @@ namespace {
 struct ReductionKindInfo {
   hivm::ReduceOperation kind;
   bool unsignedSrc = false;
+  bool maskNaNs = false;
 };
 
 FailureOr<ReductionKindInfo>
@@ -85,8 +87,8 @@ classifyLinalgReduceCombiner(linalg::ReduceOp reduceOp, bool registerBased,
   }
   if (isa<arith::MulFOp, arith::MulIOp>(bodyOp))
     return ReductionKindInfo{hivm::ReduceOperation::prod, false};
-  // HIVM min/max propagate NaN. maxnumf/minnumf agree only when NaNs
-  // are excluded by the source operation.
+  // For maxnum/minnum, a single NaN loses to every numeric operand.
+  // A known +/-infinity initial value also determines an all-NaN row.
   const bool noNaNs =
       llvm::TypeSwitch<Operation *, bool>(bodyOp)
           .Case<arith::MaxNumFOp, arith::MinNumFOp>([](auto op) {
@@ -100,6 +102,13 @@ classifyLinalgReduceCombiner(linalg::ReduceOp reduceOp, bool registerBased,
   if (isa<arith::MinimumFOp, arith::MinSIOp>(bodyOp) ||
       (noNaNs && isa<arith::MinNumFOp>(bodyOp)))
     return ReductionKindInfo{hivm::ReduceOperation::min, false};
+  if (registerBased && reduceOp.hasPureTensorSemantics() &&
+      (elemType.isF32() || elemType.isF16()) &&
+      isa<arith::MaxNumFOp, arith::MinNumFOp>(bodyOp))
+    return ReductionKindInfo{isa<arith::MaxNumFOp>(bodyOp)
+                                 ? hivm::ReduceOperation::max
+                                 : hivm::ReduceOperation::min,
+                             /*unsignedSrc=*/false, /*maskNaNs=*/true};
   if (registerBased && isa<arith::MaxUIOp>(bodyOp))
     return ReductionKindInfo{hivm::ReduceOperation::max, elemType.isInteger()};
   if (registerBased && isa<arith::MinUIOp>(bodyOp))
@@ -113,7 +122,7 @@ classifyLinalgReduceCombiner(linalg::ReduceOp reduceOp, bool registerBased,
 // non-identity fill is observable even when a reduction dimension is empty.
 static bool hasIdentityInit(Value init, ReductionKindInfo reduction) {
   if (init.getDefiningOp<tensor::EmptyOp>())
-    return true;
+    return !reduction.maskNaNs;
   Value scalar = init;
   if (auto fill = init.getDefiningOp<linalg::FillOp>())
     scalar = fill.getDpsInputOperand(0)->get();
@@ -130,6 +139,31 @@ static bool hasIdentityInit(Value init, ReductionKindInfo reduction) {
   return value == identity;
 }
 
+static Value maskNaNsWithIdentity(PatternRewriter &rewriter, Location loc,
+                                  Value input, hivm::ReduceOperation kind) {
+  Value maskDst = createEmptyOpWithTargetElemType(rewriter, loc, input,
+                                                  rewriter.getI1Type());
+  Value mask =
+      rewriter
+          .create<hivm::VIsNanOp>(loc, TypeRange{maskDst.getType()},
+                                  ValueRange{input}, ValueRange{maskDst},
+                                  ArrayRef<int64_t>{}, ArrayRef<int64_t>{})
+          .getResult()
+          .front();
+  auto identity =
+      hivm::VReduceOp::getIdentity(getElementTypeOrSelf(input), kind, false);
+  auto neutral = rewriter.create<arith::ConstantOp>(loc, identity);
+  Value dst = createEmptyOp(rewriter, loc, input);
+  Value splat = brcOperand(rewriter, loc, neutral, dst, /*registerBased=*/true);
+  return rewriter
+      .create<hivm::VSelOp>(loc, TypeRange{dst.getType()},
+                            ValueRange{mask, splat, input}, ValueRange{dst},
+                            Value{}, rewriter.getDenseI64ArrayAttr({}),
+                            rewriter.getDenseI64ArrayAttr({}))
+      .getResults()
+      .front();
+}
+
 /// The Triton argmin/argmax adapter supplies an uninitialized value/index
 /// destination. Seed it with the first *actual* input pair. The scalar body
 /// then preserves the source tie break, signedness, NaNs and index values.
@@ -141,12 +175,13 @@ static LogicalResult lowerIndexedReduction(linalg::ReduceOp op,
   if (!mode || (mode != "min_with_index" && mode != "max_with_index") ||
       inputs.size() != 2 || inits.size() != 2 || op.getDimensions().size() != 1)
     return op.emitOpError("unsupported indexed reduction contract");
-  if (!op.hasPureTensorSemantics() || llvm::none_of(inits, [](Value v) {
-        return v.getDefiningOp<tensor::EmptyOp>();
-      }))
+  auto isEmpty = [](Value v) { return v.getDefiningOp<tensor::EmptyOp>(); };
+  bool seedFromInput =
+      op->hasAttrOfType<UnitAttr>(bishengir::compute::kSeedFromFirstInput);
+  if (!op.hasPureTensorSemantics() ||
+      (!seedFromInput && llvm::none_of(inits, isEmpty)))
     return bishengir::compute::lowerToScalarLoops(op, rewriter);
-  if (!llvm::all_of(
-          inits, [](Value v) { return v.getDefiningOp<tensor::EmptyOp>(); }) ||
+  if ((!seedFromInput && !llvm::all_of(inits, isEmpty)) ||
       getElementTypeOrSelf(inputs[0]) != getElementTypeOrSelf(inits[0]) ||
       getElementTypeOrSelf(inputs[1]) != getElementTypeOrSelf(inits[1]))
     return op.emitOpError(
@@ -276,15 +311,19 @@ struct LinalgReduceOpToHIVM : public OpRewritePattern<linalg::ReduceOp> {
     if (hasPureTensor)
       resTypeVec.push_back(expandedInit.getType());
 
+    Value input = inputs.front();
+    if (kindInfo->maskNaNs)
+      input = maskNaNsWithIdentity(rewriter, reduceOp.getLoc(), input,
+                                   kindInfo->kind);
     auto reduceOpAttr = hivm::ReduceOpAttr::get(ctx, kindInfo->kind);
     hivm::VReduceOp hivmOp =
         registerBased ? rewriter.create<hivm::VReduceOp>(
-                            reduceOp.getLoc(), TypeRange(resTypeVec), inputs[0],
+                            reduceOp.getLoc(), TypeRange(resTypeVec), input,
                             ValueRange{expandedInit}, reduceOpAttr,
                             BoolAttr::get(ctx, kindInfo->unsignedSrc),
                             BoolAttr{}, reduceOp.getDimensionsAttr())
                       : rewriter.create<hivm::VReduceOp>(
-                            reduceOp.getLoc(), TypeRange(resTypeVec), inputs[0],
+                            reduceOp.getLoc(), TypeRange(resTypeVec), input,
                             ValueRange{expandedInit}, reduceOpAttr,
                             reduceOp.getDimensionsAttr(), Value{});
 

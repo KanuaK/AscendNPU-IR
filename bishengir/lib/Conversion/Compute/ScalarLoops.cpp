@@ -15,6 +15,8 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/ImplicitLocOpBuilder.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 
 using namespace mlir;
@@ -32,6 +34,28 @@ SmallVector<Value> projectIndices(OpBuilder &b, Location loc, AffineMap map,
   return indices;
 }
 } // namespace
+
+bool bishengir::compute::hasCanonicalScalarBody(linalg::LinalgOp op) {
+  auto build = op.getRegionBuilder();
+  if (!build)
+    return false;
+  Region &actual = op->getRegion(0);
+  Region expected;
+  Block &body = expected.emplaceBlock();
+  for (BlockArgument argument : actual.front().getArguments())
+    body.addArgument(argument.getType(), op.getLoc());
+  ImplicitLocOpBuilder builder(op.getLoc(), op.getContext());
+  builder.setInsertionPointToEnd(&body);
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+  build(builder, body, op->getAttrs());
+#else
+  build(builder, body, op->getAttrs(), [&] {
+    return op.emitOpError("cannot construct its canonical scalar body");
+  });
+#endif
+  return OperationEquivalence::isRegionEquivalentTo(
+      &actual, &expected, OperationEquivalence::IgnoreLocations);
+}
 
 SmallVector<Value> bishengir::compute::inlineScalarBody(OpBuilder &builder,
                                                         linalg::LinalgOp op,

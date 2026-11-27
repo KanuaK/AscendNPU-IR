@@ -9,6 +9,8 @@
 #include "bishengir/Conversion/Compute/ScalarLoops.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Conversion/ToHIVM/Utils.h"
+#include "mlir/IR/IRMapping.h"
+#include "llvm/ADT/SmallBitVector.h"
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
@@ -67,11 +69,68 @@ std::optional<Value> getTrailingAxisTransposeInput(Value v) {
   return std::nullopt;
 }
 
+// Some adapter versions serialize maps on the named operation. The LLVM 19
+// named-op accessor only reads its internal cache and otherwise uses defaults.
+static FailureOr<SmallVector<AffineMap>> getMatmulMaps(linalg::LinalgOp op) {
+  Attribute raw = op->getAttr("indexing_maps");
+  if (!raw)
+    return op.getIndexingMapsArray();
+  auto attrs = dyn_cast<ArrayAttr>(raw);
+  if (!attrs || attrs.size() != op->getNumOperands())
+    return failure();
+  SmallVector<AffineMap> maps;
+  unsigned loops = op.getNumLoops();
+  llvm::SmallBitVector covered(loops);
+  SmallVector<int64_t> sizes(loops, ShapedType::kDynamic);
+  for (auto [operand, attr] : llvm::zip_equal(op->getOperands(), attrs)) {
+    auto mapAttr = dyn_cast<AffineMapAttr>(attr);
+    auto shape = dyn_cast<ShapedType>(operand.getType());
+    if (!mapAttr || !shape || !shape.hasRank())
+      return failure();
+    AffineMap map = mapAttr.getValue();
+    if (map.getNumDims() != loops || map.getNumSymbols() ||
+        map.getNumResults() != static_cast<unsigned>(shape.getRank()) ||
+        !map.isProjectedPermutation())
+      return failure();
+    for (auto [i, expr] : llvm::enumerate(map.getResults())) {
+      unsigned d = cast<AffineDimExpr>(expr).getPosition();
+      covered.set(d);
+      int64_t extent = shape.getDimSize(i);
+      if (!ShapedType::isDynamic(extent)) {
+        if (!ShapedType::isDynamic(sizes[d]) && sizes[d] != extent)
+          return failure();
+        sizes[d] = extent;
+      }
+    }
+    maps.push_back(map);
+  }
+  if (!covered.all())
+    return failure();
+  return maps;
+}
+
+// Keep the same maps and region in scalar lowering, including on LLVM
+// revisions whose named operation ignores an explicitly serialized map.
+static LogicalResult lowerMatmulToScalar(linalg::LinalgOp op,
+                                         ArrayRef<AffineMap> maps,
+                                         PatternRewriter &rewriter) {
+  if (!op->hasAttr("indexing_maps"))
+    return bishengir::compute::lowerToScalarLoops(op, rewriter);
+  auto generic = rewriter.create<linalg::GenericOp>(
+      op.getLoc(), op->getResultTypes(), op.getDpsInputs(), op.getDpsInits(),
+      maps, op.getIteratorTypesArray());
+  IRMapping mapping;
+  rewriter.cloneRegionBefore(op->getRegion(0), generic.getRegion(),
+                             generic.getRegion().end(), mapping);
+  rewriter.replaceOp(op, generic.getResults());
+  return success();
+}
+
 // A projected map may transpose the matrix axes; broadcasts and output
 // permutations need different code. Decode the actual maps before lowering.
 template <typename OpTy>
-static FailureOr<std::pair<bool, bool>> getMatmulTransposes(OpTy op) {
-  auto maps = op.getIndexingMapsArray();
+static FailureOr<std::pair<bool, bool>>
+getMatmulTransposes(OpTy op, ArrayRef<AffineMap> maps) {
   if (maps.size() != 3)
     return failure();
   bool batched = isa<linalg::BatchMatmulOp>(op.getOperation());
@@ -112,38 +171,23 @@ public:
                                 PatternRewriter &rewriter) const override {
     if (failed(rejectForeignNumericAttrs(op, rewriter)))
       return failure();
-    if (!op.hasPureTensorSemantics()) {
-      return rewriter.notifyMatchFailure(
-          op, "macro-instruction matmul mapping requires pure tensor "
-              "semantics");
-    }
+    auto maps = getMatmulMaps(op);
+    if (failed(maps))
+      return op.emitOpError("invalid explicit matrix indexing maps");
 
+    Value mmadL0C = op.getDpsInitOperand(0)->get();
     Value mmadL1A = op.getDpsInputOperand(0)->get();
     Value mmadL1B = op.getDpsInputOperand(1)->get();
-    Value mmadL0C = op.getDpsInitOperand(0)->get();
+    auto transposes = getMatmulTransposes(op, *maps);
+    Type aType = getElementTypeOrSelf(mmadL1A);
+    Type accType = getElementTypeOrSelf(mmadL0C);
+    if (failed(transposes) || !op.hasPureTensorSemantics() ||
+        aType != getElementTypeOrSelf(mmadL1B) || !aType.isIntOrFloat() ||
+        (!accType.isF32() && !accType.isSignlessInteger(32)) ||
+        hasUnsupportedUnsignedIntCast(op, mmadL1A, mmadL1B) ||
+        !bishengir::compute::hasCanonicalScalarBody(op))
+      return lowerMatmulToScalar(op, *maps, rewriter);
 
-    if (hasUnsupportedUnsignedIntCast(op, mmadL1A, mmadL1B)) {
-      return rewriter.notifyMatchFailure(
-          op, "signless integer matmul with cast_unsigned cannot be "
-              "represented by hivm L1 mmad ops");
-    }
-
-    Type aElemTy = getElementTypeOrSelf(mmadL1A.getType());
-    Type bElemTy = getElementTypeOrSelf(mmadL1B.getType());
-    Type cElemTy = getElementTypeOrSelf(mmadL0C.getType());
-    if (aElemTy != bElemTy) {
-      return rewriter.notifyMatchFailure(
-          op, "hivm L1 mmad ops require matching A and B element types");
-    }
-    if (!cElemTy.isF32() && !cElemTy.isSignlessInteger(32)) {
-      return rewriter.notifyMatchFailure(
-          op, "hivm L1 mmad ops require f32 or i32 accumulator type");
-    }
-
-    auto transposes = getMatmulTransposes(op);
-    if (failed(transposes))
-      return rewriter.notifyMatchFailure(op,
-                                         "unsupported matmul indexing maps");
     auto [transposeA, transposeB] = *transposes;
     bool enableHF32 = false;
     bool wasI4ToI8Conversion = false;
@@ -224,16 +268,17 @@ struct LinalgMatmulOpToHIVMMatmulOp : public OpRewritePattern<SrcOp> {
     Value operand2 = op.getOperand(1);
     Value result = op.getOperand(2);
 
-    if (hasUnsupportedUnsignedIntCast(op, operand1, operand2)) {
-      return rewriter.notifyMatchFailure(
-          op, "signless integer matmul with cast_unsigned cannot be "
-              "represented by hivm.hir.matmul");
-    }
-
-    auto transposes = getMatmulTransposes(op);
-    if (failed(transposes))
-      return rewriter.notifyMatchFailure(op,
-                                         "unsupported matmul indexing maps");
+    auto maps = getMatmulMaps(op);
+    if (failed(maps))
+      return op.emitOpError("invalid explicit matrix indexing maps");
+    auto transposes = getMatmulTransposes(op, *maps);
+    if (failed(transposes) ||
+        hasUnsupportedUnsignedIntCast(op, operand1, operand2) ||
+        !getElementTypeOrSelf(operand1).isIntOrFloat() ||
+        !getElementTypeOrSelf(operand2).isIntOrFloat() ||
+        !getElementTypeOrSelf(result).isIntOrFloat() ||
+        !bishengir::compute::hasCanonicalScalarBody(op))
+      return lowerMatmulToScalar(op, *maps, rewriter);
     UnitAttr transposeAAttr =
         transposes->first ? rewriter.getUnitAttr() : UnitAttr{};
     UnitAttr transposeBAttr =
@@ -359,7 +404,10 @@ struct BatchCoreMapping : OpRewritePattern<linalg::BatchMatmulOp> {
                                 PatternRewriter &rewriter) const override {
     if (failed(rejectForeignNumericAttrs(op, rewriter)))
       return failure();
-    return bishengir::compute::lowerToScalarLoops(op, rewriter);
+    auto maps = getMatmulMaps(op);
+    if (failed(maps))
+      return op.emitOpError("invalid explicit matrix indexing maps");
+    return lowerMatmulToScalar(op, *maps, rewriter);
   }
 };
 

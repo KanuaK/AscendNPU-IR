@@ -104,6 +104,14 @@ def test_argmax_ties_and_negative_values():
     torch.testing.assert_close(out.cpu(), x.argmax(dim=1).int())
 
 
+def test_argmax_all_nan_returns_an_input_index():
+    n = 16
+    data = torch.full((n,), float("nan"), device="npu")
+    out = torch.empty(1, dtype=torch.int32, device="npu")
+    argmax_kernel[(1,)](data, out, n, n)
+    assert 0 <= out.cpu().item() < n
+
+
 def test_gemm():
     x, y = torch.randn(128, 128).half(), torch.randn(128, 128).half()
     out = torch.empty((128, 128), device="npu")

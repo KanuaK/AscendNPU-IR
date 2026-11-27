@@ -8,11 +8,16 @@
 
 #ifndef BISHENGIR_CONVERSION_COMPUTE_TENSORCOMPUTE_H
 #define BISHENGIR_CONVERSION_COMPUTE_TENSORCOMPUTE_H
+#include "llvm/ADT/StringRef.h"
 namespace mlir {
 class Operation;
 class RewritePatternSet;
 } // namespace mlir
 namespace bishengir::compute {
+/// A nonempty indexed reduction starts from its first input pair. Explicit
+/// destinations still determine the result of a zero-trip reduction.
+inline constexpr llvm::StringLiteral kSeedFromFirstInput =
+    "hivm.seed_from_first_input";
 /// Lower ranked tensor operations into destination-style standard Linalg.
 /// Scalars in control flow and reduction bodies keep their original semantics.
 void populateArithmetic(mlir::RewritePatternSet &patterns);

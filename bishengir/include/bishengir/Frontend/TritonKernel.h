@@ -15,6 +15,8 @@
 
 namespace mlir {
 class ModuleOp;
+class NamedAttribute;
+class Operation;
 class OpBuilder;
 class Location;
 namespace func {
@@ -23,6 +25,12 @@ class CallOp;
 } // namespace mlir
 
 namespace bishengir::frontend {
+/// Return whether the pre-tiled frontend understands this legacy attribute.
+bool canImportTritonComputeAttribute(mlir::Operation *op,
+                                     mlir::NamedAttribute attr);
+/// Translate adapter-only rounding and indexed reduction conventions into
+/// explicit arithmetic or real input pairs before device lowering.
+void importTritonComputeHints(mlir::ModuleOp module);
 /// Recognize external adapter print/assert calls and materialize their device
 /// effects. A private declaration may have multiple call sites.
 void emitTritonPrintPrefix(mlir::OpBuilder &builder, mlir::Location loc,

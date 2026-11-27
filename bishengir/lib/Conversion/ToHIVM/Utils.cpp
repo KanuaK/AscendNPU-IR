@@ -308,7 +308,7 @@ bool isZeroOrEmptyTensor(Value val) {
   if (auto intAttr = dyn_cast<IntegerAttr>(cstOp.getValue()))
     return intAttr.getValue().isZero();
   if (auto floatAttr = dyn_cast<FloatAttr>(cstOp.getValue()))
-    return floatAttr.getValue().isZero();
+    return floatAttr.getValue().isZero() && !floatAttr.getValue().isNegative();
   return false;
 }
 
@@ -381,9 +381,12 @@ MmadInitConditionResult extractMmadInitCondition(Operation *matmulOp,
                                                  Value initTensor,
                                                  PatternRewriter &rewriter) {
   auto scopeOp = matmulOp->getParentOfType<scope::ScopeOp>();
-  if (scopeOp && !scopeOp->hasAttr(hivm::MatmulLimitedInCubeAttr::name)) {
+  if (scopeOp && matmulOp->getNumResults() == 1 &&
+      !scopeOp->hasAttr(hivm::MatmulLimitedInCubeAttr::name)) {
     SmallVector<std::pair<scf::ForOp, unsigned>> enclosingLoops;
     Value currentValue = initTensor;
+    Operation *update = matmulOp;
+    Value updatedAccumulator = matmulOp->getResult(0);
     bool traceableToZeroOrEmpty = false;
 
     while (true) {
@@ -401,24 +404,19 @@ MmadInitConditionResult extractMmadInitCondition(Operation *matmulOp,
       if (!scfForOp)
         break;
 
-      // Bail out if the iter_arg has any non-forwarding user other than
-      // `matmulOp`: such a user would observe the un-filled tensor.empty on
-      // the first iteration once the fill is stripped.
-      bool hasUnsafeUser = false;
-      for (Operation *user : blockArg.getUsers()) {
-        if (user == matmulOp || isa<scf::ForOp, scf::YieldOp>(user))
-          continue;
-        hasUnsafeUser = true;
-        break;
-      }
-      if (hasUnsafeUser)
-        break;
-
-      OpOperand *iterArgOperand = scfForOp.getTiedLoopInit(blockArg);
-      if (!iterArgOperand)
+      // The first loop iteration is the first matrix update only for an
+      // unconditional recurrence. A branch may forward the old accumulator,
+      // and an intervening computation may replace the yielded value.
+      auto *iterArgOperand = scfForOp.getTiedLoopInit(blockArg);
+      auto *yielded = scfForOp.getTiedLoopYieldedValue(blockArg);
+      if (!iterArgOperand || !yielded || yielded->get() != updatedAccumulator ||
+          update->getBlock() != scfForOp.getBody() || !blockArg.hasOneUse() ||
+          *blockArg.getUsers().begin() != update)
         break;
 
       enclosingLoops.emplace_back(scfForOp, iterArgOperand->getOperandNumber());
+      update = scfForOp;
+      updatedAccumulator = scfForOp.getTiedLoopResult(blockArg);
       currentValue = iterArgOperand->get();
     }
 

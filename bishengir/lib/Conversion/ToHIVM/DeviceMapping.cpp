@@ -119,7 +119,10 @@ struct LinalgElemwiseUnaryOpToHIVM
       return rewriter.notifyMatchFailure(
           op, "linalg.elemwise_unary requires pure buffer or tensor semantics");
     }
-    if (!hasMatchingElementTypes(op)) {
+    if (!hasMatchingElementTypes(op) ||
+        !isa<FloatType>(
+            getElementTypeOrSelf(op.getDpsInputOperand(0)->get())) ||
+        !bishengir::compute::hasCanonicalScalarBody(op)) {
       return bishengir::compute::lowerToScalarLoops(op, rewriter);
     }
 
@@ -180,7 +183,10 @@ struct LinalgElemwiseBinaryOpToHIVM
           op, "linalg.elemwise_binary requires pure buffer or tensor "
               "semantics");
     }
-    if (!hasMatchingElementTypes(op)) {
+    if (!hasMatchingElementTypes(op) ||
+        !getElementTypeOrSelf(op.getDpsInputOperand(0)->get())
+             .isIntOrIndexOrFloat() ||
+        !bishengir::compute::hasCanonicalScalarBody(op)) {
       return bishengir::compute::lowerToScalarLoops(op, rewriter);
     }
 
