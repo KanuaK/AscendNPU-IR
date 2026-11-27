@@ -133,7 +133,7 @@ func.func @test_reduce_sum_tensor_ops(%src : tensor<6x4xf32>, %dst : tensor<6xf3
   // CHECK: %[[res:.*]] = hivm.hir.vreduce <sum> ins(%arg0 : tensor<6x4xf32>) outs(%[[expanded]] : tensor<6x1xf32>) reduce_dims = [1] -> tensor<6x1xf32>
   %res = linalg.reduce { arith.addf }
     ins(%src: tensor<6x4xf32>)
-    outs(%init: tensor<6xf32>)
+    outs(%initialized: tensor<6xf32>)
     dimensions = [1]
   return %res : tensor<6xf32>
 }
