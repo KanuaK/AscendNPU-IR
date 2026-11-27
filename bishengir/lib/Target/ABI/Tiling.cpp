@@ -15,15 +15,13 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Target/ABI/Tiling.h"
 #include "bishengir/Conversion/ArithToAffine/ArithToAffine.h"
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h"
-#include "bishengir/Target/ABI/Workspace.h"
 #include "bishengir/Transforms/Tensor/KernelTransforms.h"
 #include "mlir/Dialect/SCF/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
 
 using namespace mlir;
-using namespace mlir::hfusion;
 
 void bishengir::abi::addTilingDataPacking(OpPassManager &pm,
                                           bool enableMultiKernel) {

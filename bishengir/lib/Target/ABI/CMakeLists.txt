@@ -1,11 +1,47 @@
+add_bishengir_library(BiShengIRTilingCallSites
+  PARTIAL_SOURCES_INTENDED
+  TilingCallSites.cpp
+
+  LINK_LIBS PUBLIC
+  BiShengIRHACCUtils
+  MLIRFuncDialect
+  MLIRIR
+)
+
+add_bishengir_library(BiShengIRTilingABI
+  PARTIAL_SOURCES_INTENDED
+  ConstantizeTilingData.cpp
+  PackTilingData.cpp
+
+  DEPENDS
+  BiShengIRABITilingPassIncGen
+
+  LINK_LIBS PUBLIC
+  BiShengIRTilingCallSites
+  BiShengIRAnnotationDialect
+  BiShengIRDialectUtils
+  BiShengIRHACCUtils
+  BiShengIRTransform
+  MLIRArithDialect
+  MLIRArithUtils
+  MLIRFuncDialect
+  MLIRLLVMDialect
+  MLIRMemRefDialect
+  MLIRPass
+  MLIRSCFDialect
+)
+
 add_bishengir_library(BiShengIRHostTiling
   PARTIAL_SOURCES_INTENDED
   Tiling.cpp
 
+  DEPENDS
+  BiShengIRABITilingPassIncGen
+
   LINK_LIBS PUBLIC
   BiShengIRArithToAffine
   BiShengIRGraphCanonicalization
-  BiShengIRHFusionTransforms
+  BiShengIRTilingABI
   MLIRPass
   MLIRSCFTransforms
 )

@@ -22,10 +22,13 @@
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h"
-#include "bishengir/Dialect/HFusion/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Target/ABI/Tiling.h"
+#include "bishengir/Target/ABI/TilingCallSites.h"
 #include "bishengir/Transforms/Passes.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Support/Debug.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -36,11 +39,12 @@
 #define DEBUG_TYPE "hfusion-pack-tiling-data"
 #define LDBG(X) LLVM_DEBUG(llvm::dbgs() << X << "\n")
 
-namespace mlir {
-namespace hfusion {
+using namespace mlir;
+
+namespace bishengir::abi {
 
 #define GEN_PASS_DEF_PACKTILINGDATA
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h.inc"
+#include "bishengir/Target/ABI/Passes.h.inc"
 
 namespace {
 
@@ -280,6 +284,11 @@ public:
   explicit PackTilingDataPass(const PackTilingDataOptions &options)
       : PackTilingDataBase(options) {}
 
+  void getDependentDialects(DialectRegistry &registry) const override {
+    PackTilingDataBase::getDependentDialects(registry);
+    hacc::func_ext::registerHACCDialectExtension(registry);
+  }
+
   LogicalResult initialize(MLIRContext *context) override {
     for (const std::string &symbol : includeSymbols) {
       includeSymbolSet.insert(StringAttr::get(context, symbol));
@@ -288,6 +297,12 @@ public:
   }
 
   void runOnOperation() final {
+    // A PassManager may run this pass on several modules. Drop all prior IR
+    // handles.
+    tilingFuncInfos.clear();
+    tilingFunc2TilingCaseInfo.clear();
+    tilingFuncToDeviceFuncs.clear();
+    resourceIsManagedByCaller.clear();
     ModuleOp mod = getOperation();
     if (failed(collectTilingFuncInfo(mod))) {
       mod->emitError() << "failed to collect tiling function information";
@@ -426,14 +441,6 @@ private:
       auto tilingFuncName = tilingFuncAttr.getFuncNameStr();
       tilingFuncToDeviceFuncs[tilingFuncName].push_back(deviceFunc);
 
-      if (emitGetTilingStructSizeFunction) {
-        OpBuilder builder(deviceFunc);
-        doEmitGetTilingStructSizeFunction(
-            builder, tilingFuncName,
-            tilingFuncInfos.at(tilingFuncName).getTilingStructSize(),
-            deviceFunc.getLoc());
-      }
-
       if (!emptyTilingFuncNames.contains(tilingFuncName))
         return WalkResult::skip();
 
@@ -454,6 +461,17 @@ private:
 
       if (failed(tiling::deviceFuncsMatchTilingFunc(deviceFuncs, tilingFunc)))
         return failure();
+      if (emitGetTilingStructSizeFunction) {
+        auto info = tilingFuncInfos.find(tilingFuncName);
+        if (info == tilingFuncInfos.end())
+          return tilingFunc.emitOpError(
+              "expected a host tiling function for the tiling size callback");
+        OpBuilder builder(deviceFuncs.front());
+        if (failed(emitTilingSizeCallback(builder, tilingFuncName,
+                                          info->second.getTilingStructSize(),
+                                          deviceFuncs)))
+          return failure();
+      }
     }
     return success();
   }
@@ -461,7 +479,8 @@ private:
   LogicalResult collectTilingCaseInfo(ModuleOp mod) {
     // Get all tiling case info
     auto walkResult = mod.walk([&](annotation::MarkOp markOp) {
-      if (!utils::isAnnotationWithAttr(markOp, hacc::TilingFunctionAttr::name))
+      if (!mlir::utils::isAnnotationWithAttr(markOp,
+                                             hacc::TilingFunctionAttr::name))
         return WalkResult::skip();
 
       auto tilingFuncAttr = markOp->getAttrOfType<hacc::TilingFunctionAttr>(
@@ -761,7 +780,10 @@ private:
     OpBuilder builder(tilingFunc);
     TilingStruct s = getTilingStructFromCaller(builder, info, tilingFunc);
 
-    func::ReturnOp returnOp = utils::getAssumedUniqueReturnOp(tilingFunc);
+    func::ReturnOp returnOp = mlir::utils::getAssumedUniqueReturnOp(tilingFunc);
+    if (!returnOp)
+      return tilingFunc.emitOpError(
+          "expected a single return in the tiling function");
     builder.setInsertionPoint(returnOp);
     for (unsigned tilingIndex = 0; tilingIndex < returnOp->getNumOperands();
          ++tilingIndex) {
@@ -948,52 +970,36 @@ private:
     return success();
   }
 
-  void doEmitGetTilingStructSizeFunction(OpBuilder &opBuilder,
-                                         StringRef tilingFuncName,
-                                         unsigned tilingStructSize,
-                                         Location loc) {
-    auto getTilingStructSizeFnName = constructHostFunctionName(
+  LogicalResult emitTilingSizeCallback(OpBuilder &builder,
+                                       StringRef tilingFuncName, unsigned size,
+                                       ArrayRef<func::FuncOp> devices) {
+    auto name = constructHostFunctionName(
         getOriginalKernelName(tilingFuncName.str()),
         hacc::HostFuncType::kGetTilingStructSizeFunction);
-    // Bail out if the kernel already has a get tiling struct size function
-    if (getOperation().lookupSymbol(getTilingStructSizeFnName))
-      return;
+    auto signature = builder.getFunctionType({}, {builder.getI64Type()});
+    Location loc = devices.front()->getLoc();
+    if (auto *existing = getOperation().lookupSymbol(name)) {
+      auto callback = dyn_cast<func::FuncOp>(existing);
+      if (!callback || callback.getFunctionType() != signature ||
+          hacc::utils::getHostFuncType(callback) !=
+              hacc::HostFuncType::kGetTilingStructSizeFunction)
+        return existing->emitOpError("incompatible tiling size callback");
+    } else {
+      auto callback = builder.create<func::FuncOp>(loc, name, signature);
+      hacc::utils::setHost(callback);
+      hacc::utils::setHostFuncType(
+          callback, hacc::HostFuncType::kGetTilingStructSizeFunction);
+      builder.setInsertionPointToStart(callback.addEntryBlock());
+      auto count = builder.create<arith::ConstantOp>(
+          loc, builder.getI64IntegerAttr(size));
+      builder.create<func::ReturnOp>(loc, ValueRange{count});
+    }
 
-    Type returnType = IntegerType::get(&getContext(), 64);
-    FunctionType t = FunctionType::get(&getContext(),
-                                       /*inputs=*/SmallVector<Type>(),
-                                       /*results=*/
-                                       SmallVector<Type>{returnType});
-    auto getTilingSizeFunc =
-        opBuilder.create<func::FuncOp>(loc,
-                                       /*name=*/
-                                       getTilingStructSizeFnName,
-                                       /*type=*/t);
-    Block *entryBlock = getTilingSizeFunc.addEntryBlock();
-    hacc::utils::setHost(getTilingSizeFunc);
-    hacc::utils::setHostFuncType(
-        getTilingSizeFunc, hacc::HostFuncType::kGetTilingStructSizeFunction);
-
-    // Return the tiling size
-    opBuilder.setInsertionPointToStart(entryBlock);
-#ifndef BSPUB_DAVINCI_BISHENGIR_A5
-    auto tilingStructSizeV = opBuilder.create<arith::ConstantIntOp>(
-        loc, tilingStructSize, returnType);
-#else
-    auto tilingStructSizeV = opBuilder.create<arith::ConstantIntOp>(
-        loc, returnType, tilingStructSize);
-#endif
-    opBuilder.create<func::ReturnOp>(loc,
-                                     SmallVector<Value>{tilingStructSizeV});
-
-    // Set `hacc.get_tiling_struct_size` attribute to device functions
-    if (!tilingFuncToDeviceFuncs.contains(tilingFuncName))
-      return;
-
-    for (auto &func : tilingFuncToDeviceFuncs.at(tilingFuncName))
-      func->setAttr(hacc::GetTilingStructSizeFunctionAttr::name,
-                    hacc::GetTilingStructSizeFunctionAttr::get(
-                        &getContext(), getTilingSizeFunc.getSymName()));
+    auto symbol =
+        hacc::GetTilingStructSizeFunctionAttr::get(&getContext(), name);
+    for (func::FuncOp device : devices)
+      device->setAttr(hacc::GetTilingStructSizeFunctionAttr::name, symbol);
+    return success();
   }
 
 private:
@@ -1011,5 +1017,4 @@ createPackTilingDataPass(const PackTilingDataOptions &options) {
   return std::make_unique<PackTilingDataPass>(options);
 }
 
-} // namespace hfusion
-} // namespace mlir
+} // namespace bishengir::abi

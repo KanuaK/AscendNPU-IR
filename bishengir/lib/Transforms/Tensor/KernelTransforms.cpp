@@ -17,7 +17,7 @@
 
 #include "bishengir/Transforms/Tensor/KernelTransforms.h"
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"
-#include "bishengir/Target/ABI/Workspace.h"
+#include "bishengir/Target/ABI/Tiling.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Pass/PassManager.h"
 

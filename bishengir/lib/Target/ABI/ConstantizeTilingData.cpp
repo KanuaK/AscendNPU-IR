@@ -22,19 +22,26 @@
 
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h"
-#include "bishengir/Dialect/HFusion/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Target/ABI/Tiling.h"
+#include "bishengir/Target/ABI/TilingCallSites.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Support/Debug.h"
 
 #define DEBUG_TYPE "hfusion-constantize-tiling-data"
 #define LDBG(X) LLVM_DEBUG(llvm::dbgs() << X << "\n")
 
-namespace mlir {
-namespace hfusion {
+using namespace mlir;
+
+namespace bishengir::abi {
 
 #define GEN_PASS_DEF_CONSTANTIZETILINGDATA
-#include "bishengir/Dialect/HFusion/Transforms/Passes.h.inc"
+#include "bishengir/Target/ABI/Passes.h.inc"
 
 namespace {
 
@@ -50,6 +57,12 @@ static Value cloneArithConstant(OpBuilder &builder, Operation *constOp,
 
 class ConstantizeTilingDataPass
     : public impl::ConstantizeTilingDataBase<ConstantizeTilingDataPass> {
+  void getDependentDialects(DialectRegistry &registry) const override {
+    ConstantizeTilingDataBase::getDependentDialects(registry);
+    registry.insert<hacc::HACCDialect>();
+    hacc::func_ext::registerHACCDialectExtension(registry);
+  }
+
   void runOnOperation() final {
     ModuleOp mod = getOperation();
     llvm::StringMap<SmallVector<func::FuncOp>> tilingFuncNameToDeviceFunc;
@@ -60,6 +73,13 @@ class ConstantizeTilingDataPass
     });
 
     for (auto &[calcFuncName, devFuncs] : tilingFuncNameToDeviceFunc) {
+      // Each tiling function numbers its own results and owns its call graph.
+      op2DeadValues_.clear();
+      callSitesToModify_.clear();
+      callersToModify_.clear();
+      tilingFuncDeadResults_.clear();
+      tilingFuncReturnIdxToConstantOp_.clear();
+      func2TilingDataInfo_.clear();
       auto calcFunc = mod.lookupSymbol<func::FuncOp>(calcFuncName);
       if (!calcFunc) {
         mod.emitError("Corresponding calcFunc not found: ") << calcFuncName;
@@ -71,6 +91,8 @@ class ConstantizeTilingDataPass
       if (failed(propagateConstantTiling(calcFunc, devFuncs)))
         return signalPassFailure();
 
+      if (tilingFuncDeadResults_.none())
+        continue;
       if (failed(collectDeadValues(calcFunc, devFuncs)))
         return signalPassFailure();
 
@@ -113,13 +135,17 @@ private:
   LogicalResult
   propagateConstantTiling(func::FuncOp &calcFunc,
                           SmallVector<func::FuncOp> &deviceFuncs) {
-    auto returnOp = utils::getAssumedUniqueReturnOp(calcFunc);
+    auto returnOp = mlir::utils::getAssumedUniqueReturnOp(calcFunc);
+    if (!returnOp)
+      return calcFunc.emitOpError(
+          "expected a single return in the tiling function");
     tilingFuncReturnIdxToConstantOp_.clear();
     tilingFuncDeadResults_ = BitVector(returnOp.getNumOperands(), false);
     // Extract the constant return value
     std::optional<int> constantTilingKeyIdx = std::nullopt;
     for (auto [idx, returnVal] : llvm::enumerate(returnOp.getOperands())) {
-      if (!isa<arith::ConstantOp>(returnVal.getDefiningOp()))
+      auto constOp = returnVal.getDefiningOp<arith::ConstantOp>();
+      if (!constOp)
         continue;
 
       auto maybeResultTypeAttr =
@@ -129,7 +155,6 @@ private:
           maybeResultTypeAttr.getArgType() == hacc::KernelArgType::kTilingKey)
         constantTilingKeyIdx = idx;
 
-      auto constOp = returnVal.getDefiningOp<arith::ConstantOp>();
       LDBG("Tiling function's return is arith const op");
       tilingFuncReturnIdxToConstantOp_.insert({idx, constOp});
       tilingFuncDeadResults_.set(idx);
@@ -145,6 +170,9 @@ private:
     }
 
     for (auto deviceFunc : deviceFuncs) {
+      if (deviceFunc.isExternal())
+        return deviceFunc.emitOpError(
+            "expected a definition to specialize device tiling arguments");
       LDBG("Processing device func:\n" << *deviceFunc);
       // Extract the tiling data index
       SmallVector<int> tilingDataDeviceIndex;
@@ -177,8 +205,9 @@ private:
     for (auto deviceFunc : deviceFuncs) {
       // Currently, we assume that for device functions sharing the same
       // tiling function, the order of tiling data argument is exactly the same.
-      LDBG("calc func: " << calcFunc.getSymName() << " dead tiling indicies: "
-                         << utils::debugger::to_string(deadTilingIndices));
+      LDBG(
+          "calc func: " << calcFunc.getSymName() << " dead tiling indicies: "
+                        << mlir::utils::debugger::to_string(deadTilingIndices));
       if (failed(collectDeadValuesImpl(deviceFunc, deadTilingIndices)))
         return failure();
     }
@@ -207,47 +236,42 @@ private:
     // function
     BitVector deadIndicesInDeviceFunc =
         generateEraseIndicesForDeviceFunc(deviceFunc, deadTilingIndices);
-    LDBG(
-        "device func: " << deviceFunc.getSymName() << " dead arg indicies: "
-                        << utils::debugger::to_string(deadIndicesInDeviceFunc));
-    recordEraseIndicies(deviceFunc, deadIndicesInDeviceFunc);
+    LDBG("device func: " << deviceFunc.getSymName() << " dead arg indicies: "
+                         << mlir::utils::debugger::to_string(
+                                deadIndicesInDeviceFunc));
+    recordErasedIndices(deviceFunc, deadIndicesInDeviceFunc);
 
-    // Get callers of the device func.
-    DenseMap<func::FuncOp, tiling::CallerInfo> workList;
-    tiling::getCallerInfo(deviceFunc, getOperation(), workList);
-
-    // Bail out on trivial case where there is no caller
-    if (workList.empty())
-      return success();
-
-    // Call site's dead operand indicies are the same as the function's dead
-    // argument indicies.
-    BitVector deadIndicesInCallSite = deadIndicesInDeviceFunc;
-    // Repeatedly search for the caller and call site, until there is no caller.
-    DenseSet<Operation *> processed;
-    while (!workList.empty()) {
-      auto &[caller, callerInfo] = *(workList.begin());
-      if (processed.contains(caller)) {
-        LDBG("Cyclic call detected");
+    // Carry a separate removal mask on each call edge. Two wrappers can
+    // forward the same tiling value at different argument positions.
+    SmallVector<std::pair<func::FuncOp, BitVector>> pending;
+    pending.emplace_back(deviceFunc, deadIndicesInDeviceFunc);
+    DenseMap<Operation *, BitVector> propagated;
+    while (!pending.empty()) {
+      auto [callee, changed] = pending.pop_back_val();
+      BitVector &seen =
+          propagated.try_emplace(callee, changed.size(), false).first->second;
+      changed.reset(seen);
+      if (changed.none())
+        continue;
+      seen |= changed;
+      DenseMap<func::FuncOp, tiling::CallerInfo> callers;
+      if (failed(tiling::getCallerInfo(callee, getOperation(), callers)))
         return failure();
+      for (auto &[caller, uses] : callers) {
+        BitVector forwarded(caller.getNumArguments());
+        for (func::CallOp call : uses.callSites) {
+          recordErasedIndices(call, changed);
+          auto positions =
+              generateEraseIndicesForFunctionCaller(caller, call, changed);
+          if (failed(positions))
+            return failure();
+          forwarded |= *positions;
+        }
+        if (forwarded.any()) {
+          recordErasedIndices(caller, forwarded);
+          pending.emplace_back(caller, std::move(forwarded));
+        }
       }
-
-      for (auto callSite : callerInfo.callSites) {
-        LDBG(
-            "call site: " << *callSite << " dead operand indicies: "
-                          << utils::debugger::to_string(deadIndicesInCallSite));
-        recordEraseIndicies(callSite, deadIndicesInCallSite);
-      }
-
-      deadIndicesInCallSite = generateEraseIndicesForFunctionCaller(
-          caller, (*callerInfo.callSites.begin()), deadIndicesInCallSite);
-      LDBG("caller: " << caller.getSymName() << " dead arg indicies: "
-                      << utils::debugger::to_string(deadIndicesInCallSite));
-      recordEraseIndicies(caller, deadIndicesInCallSite);
-
-      tiling::getCallerInfo(caller, getOperation(), workList);
-      processed.insert(caller);
-      workList.erase(caller);
     }
 
     return success();
@@ -276,12 +300,6 @@ private:
     if (failed(removeTilingFuncDeadValues(calcFunc)))
       return failure();
 
-    // Reset all status
-    op2DeadValues_.clear();
-    callSitesToModify_.clear();
-    callersToModify_.clear();
-    tilingFuncDeadResults_.clear();
-    tilingFuncReturnIdxToConstantOp_.clear();
     return success();
   }
 
@@ -330,51 +348,42 @@ private:
 
   /// Remove dead return values in tiling func and modify all call sites.
   LogicalResult removeTilingFuncDeadValues(func::FuncOp &tilingFunc) {
-    auto returnOp = utils::getAssumedUniqueReturnOp(tilingFunc);
-    SmallVector<Value, 4> newReturnValues;
-    SmallVector<Type, 4> newReturnTypes;
-    SmallVector<ArrayRef<NamedAttribute>, 4> newFuncResultAttrs;
-    for (auto [i, value] : llvm::enumerate(returnOp.getOperands())) {
-      if (!tilingFuncDeadResults_[i]) {
-        newReturnValues.push_back(value);
-        newReturnTypes.push_back(value.getType());
-        newFuncResultAttrs.push_back(tilingFunc.getResultAttrs(i));
-      }
-    }
-    // construct new return op
-    IRRewriter builder(&getContext());
-    builder.setInsertionPoint(returnOp);
-    builder.replaceOpWithNewOp<func::ReturnOp>(returnOp, newReturnValues);
-    // update function type
-    auto newFuncType = FunctionType::get(
-        tilingFunc.getContext(), tilingFunc.getFunctionType().getInputs(),
-        newReturnTypes);
-    tilingFunc.setType(newFuncType);
-    for (auto [i, attrs] : llvm::enumerate(newFuncResultAttrs))
-      tilingFunc.setResultAttrs(i, attrs);
+    auto returnOp = mlir::utils::getAssumedUniqueReturnOp(tilingFunc);
+    SmallVector<Value> keptValues;
+    for (auto [i, value] : llvm::enumerate(returnOp.getOperands()))
+      if (!tilingFuncDeadResults_.test(i))
+        keptValues.push_back(value);
+    returnOp->setOperands(keptValues);
+    tilingFunc.eraseResults(tilingFuncDeadResults_);
 
-    // update the callers of the tiling function
-    getOperation().walk([&](func::CallOp callOp) {
-      if (callOp.getCallee() == tilingFunc.getName()) {
-        SmallVector<Value, 4> newResults;
-        for (auto [i, result] : llvm::enumerate(callOp.getResults())) {
-          if (!tilingFuncDeadResults_[i])
-            newResults.push_back(result);
+    getOperation().walk([&](func::CallOp call) {
+      if (SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+              call, call.getCalleeAttr()) != tilingFunc)
+        return;
+      OpBuilder builder(call);
+      auto newCall = builder.create<func::CallOp>(call.getLoc(), tilingFunc,
+                                                  call.getOperands());
+      newCall->setDiscardableAttrs(
+          call->getDiscardableAttrDictionary().getValue());
+      unsigned nextResult = 0;
+      for (auto [index, result] : llvm::enumerate(call.getResults())) {
+        if (!tilingFuncDeadResults_.test(index)) {
+          result.replaceAllUsesWith(newCall.getResult(nextResult++));
+        } else if (!result.use_empty()) {
+          // Host code can consume a tiling result independently of the kernel
+          // call.
+          Value replacement = cloneArithConstant(
+              builder, tilingFuncReturnIdxToConstantOp_.at(index),
+              result.getType());
+          result.replaceAllUsesWith(replacement);
         }
-        OpBuilder builder(callOp);
-        auto newCall = builder.create<func::CallOp>(callOp.getLoc(), tilingFunc,
-                                                    callOp.getOperands());
-        for (auto [oldResult, newResult] :
-             llvm::zip(newResults, newCall.getResults()))
-          oldResult.replaceAllUsesWith(newResult);
-        callOp.erase();
       }
+      call.erase();
     });
-
     return success();
   }
 
-  void recordEraseIndicies(Operation *op, const BitVector &erasedIndices) {
+  void recordErasedIndices(Operation *op, const BitVector &erasedIndices) {
     if (auto call = dyn_cast<func::CallOp>(op)) {
       callSitesToModify_.insert(call);
     } else {
@@ -449,42 +458,31 @@ private:
   ///
   /// Then, for the caller, the argument index to erase, represented using a bit
   /// vector, is [0, 0, 0, 1, 0, ...].
-  BitVector generateEraseIndicesForFunctionCaller(
+  FailureOr<BitVector> generateEraseIndicesForFunctionCaller(
       func::FuncOp caller, func::CallOp callSite,
       const BitVector &deadTilingIndicesInCallSite) {
     // get callee's mapping from input argument to tiling
     FuncArgIdx2TilingIdx calleeInfo =
         func2TilingDataInfo_.at(callSite.getCallee());
 
-    FuncArgIdx2TilingIdx callerInfo;
-    auto funcArgs = SetVector<BlockArgument>{caller.getArguments().begin(),
-                                             caller.getArguments().end()};
-    BitVector deadIndicesInCaller(funcArgs.size(), false);
-    for (auto [calleeArgIdx, calleeArg] :
-         llvm::enumerate(callSite.getArgOperands())) {
-      // if the operand is not a block argument...
-      auto argInCaller = dyn_cast<BlockArgument>(calleeArg);
-      if (!argInCaller)
+    auto &callerInfo = func2TilingDataInfo_[caller.getSymName()];
+    BitVector deadIndicesInCaller(caller.getNumArguments());
+    for (auto [idx, operand] : llvm::enumerate(callSite.getArgOperands())) {
+      auto arg = dyn_cast<BlockArgument>(operand);
+      if (!arg || arg.getOwner() != &caller.front() ||
+          !deadTilingIndicesInCallSite.test(idx))
         continue;
-      // or not a function argument...
-      if (!funcArgs.contains(argInCaller))
-        continue;
-      // or is not a dead tiling argument to erase, continue.
-      if (!deadTilingIndicesInCallSite.test(calleeArgIdx))
-        continue;
-      auto callerArgIdx = argInCaller.getArgNumber();
-      deadIndicesInCaller.set(callerArgIdx);
-      callerInfo.insert({callerArgIdx, calleeInfo.at(calleeArgIdx)});
+      auto slot = calleeInfo.find(idx);
+      if (slot == calleeInfo.end())
+        return callSite.emitOpError("missing tiling slot for removed operand ")
+               << idx;
+      unsigned position = arg.getArgNumber();
+      auto [entry, inserted] = callerInfo.try_emplace(position, slot->second);
+      if (!inserted && entry->second != slot->second)
+        return callSite.emitOpError(
+            "caller argument forwards inconsistent tiling slots");
+      deadIndicesInCaller.set(position);
     }
-    auto callerName = caller.getSymName();
-    if (func2TilingDataInfo_.contains(callerName)) {
-      auto currentInfo = func2TilingDataInfo_.at(callerName);
-      LDBG("Updated tiling data info for: " << callerName);
-      callerInfo.insert(currentInfo.begin(), currentInfo.end());
-    } else {
-      LDBG("Recoreded tiling data info for: " << callerName);
-    }
-    func2TilingDataInfo_[callerName] = callerInfo;
     return deadIndicesInCaller;
   }
 
@@ -507,5 +505,4 @@ std::unique_ptr<Pass> createConstantizeTilingDataPass() {
   return std::make_unique<ConstantizeTilingDataPass>();
 }
 
-} // namespace hfusion
-} // namespace mlir
+} // namespace bishengir::abi

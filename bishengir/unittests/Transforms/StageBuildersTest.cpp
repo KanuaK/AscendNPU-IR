@@ -7,7 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Target/ABI/Workspace.h"
+#include "bishengir/Target/ABI/Tiling.h"
 #include "bishengir/Transforms/Bufferization/Bufferization.h"
 #include "bishengir/Transforms/Device/DataMovement.h"
 #include "bishengir/Transforms/Sync/Synchronization.h"

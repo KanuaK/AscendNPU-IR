@@ -9,6 +9,7 @@ add_bishengir_dialect_library(BiShengIRHFusionUtils
 
   LINK_LIBS PUBLIC
   BiShengIRHACCDialect
+  BiShengIRTilingCallSites
   BiShengIRMathExtDialect
   MLIRArithDialect
   BiShengIRHFusionDialect

@@ -976,7 +976,8 @@ LogicalResult SchedulerBase::fixCallSitesAndCaller() {
 
   // Get callers of the original, unscheduled kernel
   DenseMap<func::FuncOp, CallerInfo> workList;
-  tiling::getCallerInfo(getOriginalKernel(), getModule(), workList);
+  if (failed(tiling::getCallerInfo(getOriginalKernel(), getModule(), workList)))
+    return failure();
 
   // Bail out on trivial case where there is no caller
   if (workList.empty()) {
@@ -993,7 +994,10 @@ LogicalResult SchedulerBase::fixCallSitesAndCaller() {
   DenseMap<Operation *, Operation *> irMap;
   DenseSet<func::FuncOp> processedCaller;
   while (!workList.empty()) {
-    auto &[caller, callerInfo] = *(workList.begin());
+    auto entry = workList.begin();
+    auto caller = entry->first;
+    auto callerInfo = std::move(entry->second);
+    workList.erase(entry);
     if (processedCaller.contains(caller)) {
       LDBG("Cyclic call detected");
       return failure();
@@ -1014,11 +1018,11 @@ LogicalResult SchedulerBase::fixCallSitesAndCaller() {
     // If we created a tiling function call within the caller, there is no need
     // to propagate to the callers of the caller because the function signature
     // is not modified.
-    if (!(hacc::utils::isHost(caller) && getEnableHostResourceMgmt()))
-      tiling::getCallerInfo(caller, getModule(), workList);
+    if (!(hacc::utils::isHost(caller) && getEnableHostResourceMgmt()) &&
+        failed(tiling::getCallerInfo(caller, getModule(), workList)))
+      return failure();
 
     processedCaller.insert(caller);
-    workList.erase(caller);
   }
 
   for (auto &[oldOp, newOp] : irMap) {

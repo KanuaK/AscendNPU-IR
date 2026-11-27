@@ -20,6 +20,7 @@
 
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Target/ABI/TilingCallSites.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -74,66 +75,18 @@ Operation *createVnotOp(PatternRewriter &rewriter, Location loc, Value value);
 /// simplify 'x vxor 0xFF...' to 'vnot(x)'
 LogicalResult simplifyVxorToVnot(PatternRewriter &rewriter,
                                  hfusion::ElemwiseBinaryOp op);
-/// Tiling related utilities
 namespace tiling {
-
-/// Caller information.
-struct CallerInfo {
-  func::FuncOp caller;
-  /// Callers original argument number.
-  size_t callerOriginalArgNumber;
-  /// Function called by the caller.
-  func::FuncOp callee;
-  /// Call sites within the caller calling callee.
-  SmallVector<func::CallOp> callSites;
-};
-
-using CallSiteArgsBuilderFn = std::function<SmallVector<Value>(
-    /*callSite=*/func::CallOp, OpBuilder &)>;
-
-struct CallSiteBuilderInfo;
-using CallSiteBuilderFn = std::function<LogicalResult(
-    /*callSite=*/func::CallOp, OpBuilder &,
-    /*newArgs=*/const SmallVector<Value> &,
-    /*irMap=*/DenseMap<Operation *, Operation *> &)>;
-
-LogicalResult callSiteBuilderFnForTilingModification(
-    func::CallOp callSite, OpBuilder &opBuilder,
-    const SmallVector<Value> &newArguments,
-    DenseMap<Operation *, Operation *> &irMap);
-
-/// Information needed to construct new callee.
-struct CallSiteBuilderInfo {
-  /// Function to create arguments for new call site.
-  CallSiteArgsBuilderFn argBuilderFn;
-  /// Function to create new call site.
-  CallSiteBuilderFn siteBuilderFn;
-};
-
-/// Get callee's caller's information.
-void getCallerInfo(func::FuncOp callee, ModuleOp enclosingModule,
-                   DenseMap<func::FuncOp, CallerInfo> &info);
-
-/// Get call site arguments that corresponds to tiling data arguments in callee.
-SmallVector<Value> getCalleeTilingArguments(func::FuncOp callee,
-                                            func::CallOp callSite);
-/// Fix the call sites by replacing arguments.
-LogicalResult doFixCallSite(CallerInfo &callerInfo,
-                            CallSiteBuilderInfo &builderInfo,
-                            DenseMap<Operation *, Operation *> &irMap,
-                            OpBuilder &opBuilder);
-
-/// Crosscheck tiling function call with tiling operands.
-LogicalResult
-checkCallCalcTilingWithTilingOperands(Operation *calcTilingOp,
-                                      ArrayRef<Value> tilingOperands);
-
-/// Tiling functions should only be returning i64.
-LogicalResult verifyTilingFunc(func::FuncOp &tilingFunc);
-
-/// Crosscheck device functions with the tiling function.
-LogicalResult deviceFuncsMatchTilingFunc(SmallVector<func::FuncOp> &deviceFuncs,
-                                         func::FuncOp &tilingFunc);
+using ::bishengir::abi::tiling::CallerInfo;
+using ::bishengir::abi::tiling::CallSiteArgsBuilderFn;
+using ::bishengir::abi::tiling::CallSiteBuilderFn;
+using ::bishengir::abi::tiling::callSiteBuilderFnForTilingModification;
+using ::bishengir::abi::tiling::CallSiteBuilderInfo;
+using ::bishengir::abi::tiling::checkCallCalcTilingWithTilingOperands;
+using ::bishengir::abi::tiling::deviceFuncsMatchTilingFunc;
+using ::bishengir::abi::tiling::doFixCallSite;
+using ::bishengir::abi::tiling::getCalleeTilingArguments;
+using ::bishengir::abi::tiling::getCallerInfo;
+using ::bishengir::abi::tiling::verifyTilingFunc;
 } // namespace tiling
 
 namespace auto_schedule {

@@ -29,7 +29,6 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   CacheIO.cpp
   CacheIOForReturnArg.cpp
   ComposeMultiReduce.cpp
-  ConstantizeTilingData.cpp
   ConvertGenericToNamedOp.cpp
   Decompose.cpp
   DecomposeOpInterfaceImpl.cpp
@@ -53,7 +52,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   OpFusion.cpp
   OutlineSingleOp.cpp
   OutlineVectorFunction.cpp
-  PackTilingData.cpp
+  TilingABI.cpp
   PrepareI1Nx1ForVectorization.cpp
   PrepareL1Gather.cpp
   PreVectorizationFusion.cpp
@@ -87,6 +86,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
 
   DEPENDS
   BiShengIRHFusionTransformsIncGen
+  BiShengIRABITilingPassIncGen
 
   LINK_COMPONENTS
   Support
@@ -101,6 +101,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   BiShengIRHACCDialect
   BiShengIRHACCUtils
   BiShengIRTritonKernelABI
+  BiShengIRTilingABI
   BiShengIRVectorFunction
   BiShengIRHIVMDialect
   BiShengIRHIVMTransforms

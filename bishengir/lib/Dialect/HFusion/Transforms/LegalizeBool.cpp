@@ -741,7 +741,8 @@ void LegalizeBoolPass::runOnOperation() {
 
   for (auto &deviceEntry : deviceEntryFuncs) {
     DenseMap<func::FuncOp, tiling::CallerInfo> workList;
-    tiling::getCallerInfo(deviceEntry, mod, workList);
+    if (failed(tiling::getCallerInfo(deviceEntry, mod, workList)))
+      return signalPassFailure();
     // If there is no caller, just modify the entry kernel.
     if (workList.empty())
       continue;

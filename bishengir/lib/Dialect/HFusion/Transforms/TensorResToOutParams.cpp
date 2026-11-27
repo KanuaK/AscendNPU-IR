@@ -342,11 +342,13 @@ LogicalResult TensorResToOutParamsPass::fixCallSitesAfterResultToOutParams() {
     LDBG("Fix call sites of @" << func.getSymName());
 
     DenseMap<func::FuncOp, tiling::CallerInfo> workList;
-    tiling::getCallerInfo(func, getOperation(), workList);
+    if (failed(tiling::getCallerInfo(func, getOperation(), workList)))
+      return failure();
 
     DenseSet<Operation *> processed;
     while (!workList.empty()) {
-      auto &[caller, callerInfo] = *(workList.begin());
+      auto [caller, callerInfo] = *workList.begin();
+      workList.erase(workList.begin());
       if (processed.contains(caller))
         continue;
 
@@ -372,9 +374,9 @@ LogicalResult TensorResToOutParamsPass::fixCallSitesAfterResultToOutParams() {
         }
       }
       removeNewlyInsertedArgAttr(callee);
-      tiling::getCallerInfo(caller, getOperation(), workList);
+      if (failed(tiling::getCallerInfo(caller, getOperation(), workList)))
+        return failure();
       processed.insert(caller);
-      workList.erase(caller);
     }
   }
   return success();

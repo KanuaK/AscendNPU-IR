@@ -14,6 +14,9 @@ add_bishengir_library(BiShengIRGraphTransforms
   PARTIAL_SOURCES_INTENDED
   KernelTransforms.cpp
 
+  DEPENDS
+  BiShengIRABITilingPassIncGen
+
   LINK_LIBS PUBLIC
   BiShengIRGraphCanonicalization
   BiShengIRHFusionTransforms

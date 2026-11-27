@@ -13,15 +13,7 @@
 #include "llvm/Support/LogicalResult.h"
 #include <cstdint>
 
-namespace mlir {
-class OpPassManager;
-}
-
 namespace bishengir::abi {
-/// Pack graph Host tiling results and emit the tiling-size callback for a
-/// single kernel. The pass manager is anchored on a module.
-void addTilingDataPacking(mlir::OpPassManager &pm, bool enableMultiKernel);
-
 /// End of the highest addressed slot in one static workspace allocation,
 /// in bytes, for the zero-argument Host workspace-size callback. Accepts
 /// one or more nonnegative offsets in any order. Rejects empty slots,
