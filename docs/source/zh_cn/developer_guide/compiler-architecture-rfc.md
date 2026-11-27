@@ -1,6 +1,6 @@
 # AscendNPU-IR 的编译需求与重构设计
 
-讨论稿 v0.8 · 2026-11-28。上游依据为 GitCode master `9cadf481`，重构分支为个人 GitHub fork 的 `refactor/compiler-architecture`。文中标有链接的用例可在该版源码中核对，第 2–4 节给出设计和验收条件，4.4 列出本分支已经接入的部分。[上游版本][revision] · [重构仓库][fork]
+讨论稿 v0.9 · 2026-11-28。上游依据为 GitCode master `9cadf481`，重构分支为个人 GitHub fork 的 `refactor/compiler-architecture`。文中标有链接的用例可在该版源码中核对，第 2–4 节给出设计和验收条件，4.4 列出本分支已经接入的部分。[上游版本][revision] · [重构仓库][fork]
 
 ## 1. 重构的背景与动机
 
@@ -189,7 +189,8 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 | 缓冲化与存储（F09–F10、P08） | 分配器按实际 stride、偏移和对齐计算片上或 workspace 占用。分支与循环的各个来源均参与别名分析。若本轮临时写入在上轮结果的末次读取之前，循环携带当前槽和备用槽，在回边交换两个地址。[存储单测](../../../../bishengir/unittests/Transforms/Memory/StoragePlanTest.cpp) · [跨迭代回归](../../../../bishengir/test/Dialect/HIVM/plan-memory-conditional-aliases.mlir) |
 | 流水与同步（F11–F12、P10–P11） | 调度器处理执行资源和跨迭代依赖。核内同步查询切片是否相交。跨核同步可直接读取 `hivm.sync_at_compute_users`，旧输入的 `SHALLOW_CV` 在映射时转为该约定。[调度单测](../../../../bishengir/unittests/Transforms/Schedule/SmsSchedulerTest.cpp) · [同步约束用例](../../../../bishengir/test/Dialect/HIVM/block-sync-contract-errors.mlir) |
 | 启动约定与设备对象（F13–F14） | Host 回调和设备取址共用 workspace 计算，可覆盖混合核公共区、私有区和旋转槽。设备链接成功后才发布目标文件。[workspace 单测](../../../../bishengir/unittests/Target/ABI/WorkspaceTest.cpp) · [链接器单测](../../../../bishengir/unittests/Target/CodeGen/DeviceLinkerTest.cpp) |
-| 自定义算子、通信与观测（F15–F16） | 本版由 HIVM 自定义操作声明读写效果，分布式 lowering 识别 SHMEM 调用，Proton 转换验证采集区间并生成元数据。[效果单测][effect-test] · [分布式用例][shmem] · [采集用例][proton] |
+| 自定义算子与通信（F15） | `Extensions/Custom` 解析原地绑定的输出编号和可选字节视图。HIVM verifier、内存效果分析和缓冲化共用该约定。`Extensions/Distributed` 分别识别需要沿用生产者核类型的通知、沿用输入布局的指针和 token，以及设备链接阶段遇到的 SHMEM 符号。[绑定单测](../../../../bishengir/unittests/Extensions/OperandBindingsTest.cpp) · [符号单测](../../../../bishengir/unittests/Extensions/ShmemTest.cpp) |
+| 采集与诊断（F16） | Proton 分析先为合法的采集区间分配编号并记录父区间，随后用同一编号生成设备侧标记和 Host 元数据。编译重试只在成功后将结果发布到调用者的模块。最终失败保留原 IR 和该次诊断，嵌套模块须保持在父符号表中的名字和可见性。[采集单测](../../../../bishengir/unittests/Extensions/ProtonScopesTest.cpp) · [重试单测](../../../../bishengir/unittests/Compiler/RetryTest.cpp) · [编译入口回归](../../../../bishengir/test/bishengir-compile/hivm/compile-pass-failure.mlir) |
 
 **HFusion 的边界。** 标准预分块 SIMD 的设备映射可以独立链接。符合标准入口条件的 950 Triton kernel 默认采用 V2，显式 MIX/CV 流水请求保留对应的 950 流程。完整 CLI 仍链接 HFusion。旧算子、图融合、Host tiling 策略、历史 950 V1 和部分 CPU 转换仍有实际消费者。完整产品关闭兼容库是第 3.3 节尚待实现的验收条件。[标准入口判定](../../../../bishengir/lib/Compiler/InputPipeline.cpp) · [兼容接口](../../../../bishengir/lib/Compat/HFusion/CompilerInterfaces.cpp)
 
