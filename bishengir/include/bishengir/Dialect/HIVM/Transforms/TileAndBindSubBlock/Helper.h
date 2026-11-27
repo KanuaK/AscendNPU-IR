@@ -18,14 +18,15 @@
 #ifndef BISHENGIR_DIALECT_HIVM_TILEANDBINDSUBBLOCKHELPER_H
 #define BISHENGIR_DIALECT_HIVM_TILEANDBINDSUBBLOCKHELPER_H
 
-#include "bishengir/Dialect/HFusion/Transforms/AutoSchedule/AutoScheduleBase.h"
 #include "bishengir/Transforms/Transforms.h"
 
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/ADT/DenseSet.h"
 
 #include <cstdint>
 

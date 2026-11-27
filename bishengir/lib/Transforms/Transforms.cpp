@@ -14,15 +14,17 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Transforms/Transforms.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
-
-#include "bishengir/Dialect/HFusion/Utils/Utils.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/TransformOps/Syntax.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Transform/IR/TransformOps.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 
@@ -30,8 +32,6 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
-
-#include "bishengir/Transforms/Transforms.h"
 
 #define DEBUG_TYPE "hfusion-transform-op"
 #define DBGS() (llvm::dbgs() << '[' << DEBUG_TYPE << "] ")

@@ -38,16 +38,7 @@ Operation *createCmpOp(OpBuilder &b, Location loc, Value lhs, Value rhs,
                        CompareFn cmpFn);
 
 template <typename T> T selectRoundMode(Type inType, Type outType) {
-  if (isa<Float8E5M2Type>(inType) || isa<Float8E4M3FNType>(inType) ||
-      isa<Float8E5M2Type>(outType) || isa<Float8E4M3FNType>(outType))
-    return T::RINT;
-  if (inType.isInteger(16) && outType.isInteger(8)) {
-    return T::TRUNCWITHOVERFLOW;
-  }
-  // The documented dtype cast rules ("int -> float = RINT", "float -> int =
-  // TRUNC", ...) live in mlir::utils::selectRoundMode, the single source of
-  // truth for cast round-mode selection.
-  return mlir::utils::selectRoundMode<T>(inType, outType);
+  return mlir::utils::selectRegBaseRoundMode<T>(inType, outType);
 }
 
 } // namespace mlir::hfusion

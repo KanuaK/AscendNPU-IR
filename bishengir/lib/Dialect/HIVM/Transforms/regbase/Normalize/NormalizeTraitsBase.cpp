@@ -621,17 +621,7 @@ hivm::TypeFn mlir::hivm::NormalizeTraitsBase::mapCastSignKind(
 
 hivm::RoundMode mlir::hivm::NormalizeTraitsBase::selectNormalizeRoundMode(
     Type inType, Type outType) {
-  if (isa<Float8E5M2Type>(inType) || isa<Float8E4M3FNType>(inType) ||
-      isa<Float8E5M2Type>(outType) || isa<Float8E4M3FNType>(outType)) {
-    return hivm::RoundMode::RINT;
-  }
-  if (inType.isInteger(16) && outType.isInteger(8)) {
-    return hivm::RoundMode::TRUNCWITHOVERFLOW;
-  }
-  // The documented dtype cast rules ("int -> float = RINT", "float -> int =
-  // TRUNC", ...) live in mlir::utils::selectRoundMode, the single source of
-  // truth for cast round-mode selection.
-  return mlir::utils::selectRoundMode<hivm::RoundMode>(inType, outType);
+  return mlir::utils::selectRegBaseRoundMode<hivm::RoundMode>(inType, outType);
 }
 
 hivm::RoundMode mlir::hivm::NormalizeTraitsBase::mapCastRoundKind(

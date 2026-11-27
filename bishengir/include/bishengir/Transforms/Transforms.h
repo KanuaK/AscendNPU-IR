@@ -14,30 +14,28 @@
 // limitations under the License.
 //
 //===----------------------------------------------------------------------===//
-#include "bishengir/Dialect/HFusion/TransformOps/HFusionTransformOps.h"
-#include "bishengir/Dialect/HFusion/Utils/Utils.h"
+#ifndef BISHENGIR_TRANSFORMS_TRANSFORMS_H
+#define BISHENGIR_TRANSFORMS_TRANSFORMS_H
+
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Transform/IR/TransformOps.h"
 #include "mlir/Dialect/Transform/IR/TransformTypes.h"
 #include "mlir/Dialect/Transform/Interfaces/TransformInterfaces.h"
 #include "mlir/Dialect/Transform/Utils/DiagnosedSilenceableFailure.h"
-
-#ifndef BISHENGIR_TRANSFORMS_TRANSFORMS_H
-#define BISHENGIR_TRANSFORMS_TRANSFORMS_H
+#include "llvm/ADT/SmallVector.h"
+#include <tuple>
 
 namespace bishengir {
 void unionProducerUsers(mlir::RewriterBase &rewriter, mlir::Diagnostic &diag,
                         mlir::Operation *producerOp,
                         mlir::Operation *containingOp);
 std::tuple<llvm::SmallVector<mlir::Operation *>, mlir::Operation *>
-
 tileAndFuseFirstExtractUse(mlir::RewriterBase &rewriter, mlir::Diagnostic &diag,
                            mlir::Operation *producerOp,
                            mlir::Operation *containingOp,
                            bool duplicateProducer);
 llvm::SmallVector<mlir::Operation *>
-
 tileAndFuseFirstExtractUseThroughContainingOpBlockArgument(
     mlir::RewriterBase &rewriter, mlir::Diagnostic &diag,
     mlir::Operation *producerOp, mlir::Operation *containingOp);

@@ -21,6 +21,7 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Utils/NumericCastUtils.h"
 #include "bishengir/Dialect/HIVMAVE/IR/HIVMAVE.h"
+#include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Pass/Pass.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -67,6 +68,23 @@ protected:
   DialectRegistry registry;
   std::unique_ptr<MLIRContext> context;
 };
+
+TEST_F(ArithToHIVMAVENativeTest,
+       RegBaseRoundModeUsesSourceAndDestinationTypes) {
+  OpBuilder builder(context.get());
+  using Mode = hivm::RoundMode;
+  auto select = [](Type from, Type to) {
+    return mlir::utils::selectRegBaseRoundMode<Mode>(from, to);
+  };
+  EXPECT_EQ(select(builder.getI16Type(), builder.getI8Type()),
+            Mode::TRUNCWITHOVERFLOW);
+  EXPECT_EQ(select(builder.getFloat8E4M3FNType(), builder.getI8Type()),
+            Mode::RINT);
+  EXPECT_EQ(select(builder.getF16Type(), builder.getFloat8E5M2Type()),
+            Mode::RINT);
+  EXPECT_EQ(select(builder.getF32Type(), builder.getI32Type()), Mode::TRUNC);
+  EXPECT_EQ(select(builder.getI8Type(), builder.getI16Type()), Mode::RINT);
+}
 
 TEST_F(ArithToHIVMAVENativeTest, LowersNativeRoundModesAndSaturate) {
   auto module = runPass(R"mlir(

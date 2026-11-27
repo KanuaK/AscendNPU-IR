@@ -21,7 +21,6 @@
 #include <optional>
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HFusion/Transforms/regbase/RegBaseArchUtils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "bishengir/Transforms/regbase/Normalize/Utils/Kinds.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"

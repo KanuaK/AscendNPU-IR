@@ -255,6 +255,17 @@ template <typename T> T selectRoundMode(Type inType, Type outType) {
   llvm::report_fatal_error("unsupported type cast.");
 }
 
+/// Default rounding used by register-based cast normalization in both input
+/// and device IR. Keep the general dtype rules shared with other targets.
+template <typename T> T selectRegBaseRoundMode(Type inType, Type outType) {
+  if (isa<Float8E5M2Type, Float8E4M3FNType>(inType) ||
+      isa<Float8E5M2Type, Float8E4M3FNType>(outType))
+    return T::RINT;
+  if (inType.isInteger(16) && outType.isInteger(8))
+    return T::TRUNCWITHOVERFLOW;
+  return selectRoundMode<T>(inType, outType);
+}
+
 inline Type getMostElementType(
     SmallVector<Type> types,
     const std::function<bool(const Type &, const Type &)> &comparator) {

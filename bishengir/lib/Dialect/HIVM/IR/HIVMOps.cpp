@@ -1004,7 +1004,7 @@ LogicalResult IndirectLoadOp::verify() {
     auto otherShape = otherMemrefType ? otherMemrefType.getShape()
                                       : otherTensorType.getShape();
     if (otherShape != offsetShape) {
-      return emitOpError("other of hfusion::IndirectLoadOp must have the same "
+      return emitOpError("other must have the same "
                          "shape and rank as offsets");
     }
 
@@ -1014,7 +1014,7 @@ LogicalResult IndirectLoadOp::verify() {
     bool isReg = mod && hacc::utils::isRegBasedArch(mod);
     bool isF64ToF32Other = srcElementType.isF64() && otherElementType.isF32();
     if (otherElementType != srcElementType && !(isReg && isF64ToF32Other)) {
-      return emitOpError("other of hfusion::IndirectLoadOp must have the same "
+      return emitOpError("other must have the same "
                          "element type as src");
     }
   }
