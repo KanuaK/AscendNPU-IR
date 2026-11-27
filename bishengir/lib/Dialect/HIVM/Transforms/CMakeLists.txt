@@ -216,6 +216,11 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   BiShengIRModuloSchedule
   BiShengIRCorePartition
   BiShengIRArithTransforms
+  BiShengIRArithToAffine
+  BiShengIRMemRefTransforms
+  BiShengIRSCFTransforms
+  MLIRSCFTransforms
+  MLIRTransforms
   BiShengIRVectorTransforms
   MLIRAffineDialect
   MLIRAffineTransforms

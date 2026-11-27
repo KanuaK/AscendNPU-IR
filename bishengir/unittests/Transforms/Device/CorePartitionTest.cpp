@@ -21,7 +21,7 @@ TEST(CorePartition, SplitPreservesAttributesAndBody) {
   MLIRContext ctx(registry);
   auto module = parseSourceString<ModuleOp>(R"(
     module {
-      func.func @kernel(%x: i32 {alignment = 32 : i64}) -> i32 {
+      func.func @kernel(%x: i32 {tt.divisibility = 32 : i32}) -> i32 {
         return %x : i32
       }
     })",
@@ -34,7 +34,8 @@ TEST(CorePartition, SplitPreservesAttributesAndBody) {
   EXPECT_EQ(split->second.getSymName(), "kernel_mix_aiv");
   for (auto half : {split->first, split->second}) {
     EXPECT_TRUE(half->hasAttr(hivm::TPartOfMixAttr::name));
-    EXPECT_EQ(cast<IntegerAttr>(half.getArgAttr(0, "alignment")).getInt(), 32);
+    EXPECT_EQ(cast<IntegerAttr>(half.getArgAttr(0, "tt.divisibility")).getInt(),
+              32);
     EXPECT_EQ(cast<func::ReturnOp>(half.front().getTerminator()).getOperand(0),
               half.getArgument(0));
   }

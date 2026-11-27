@@ -13,6 +13,7 @@ add_bishengir_dialect_library(MLIRHIVMAVEPipelines
   MLIRAnalyzeArithVectorMask
   MLIRArithDialect
   BiShengIRHIVMTransforms
+  BiShengIRHACCUtils
   MLIRHIVMAVETransforms
   MLIRMathDialect
   BiShengIRMathExtDialect

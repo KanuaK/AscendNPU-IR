@@ -38,9 +38,6 @@ struct HIVMPipelineOptions
 #include "bishengir/Tools/bishengir-compile/PassPipelineOptions.cpp.inc"
 };
 
-/// A canonicalization pipeline for HIVM pipeline.
-void canonicalizationHIVMPipeline(OpPassManager &pm);
-
 } // namespace hivm
 } // namespace mlir
 

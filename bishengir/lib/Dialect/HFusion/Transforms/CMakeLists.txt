@@ -96,6 +96,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   BiShengIRSchedule
   BiShengIRSCFTransformOps
   BiShengIRSCFUtils
+  BiShengIRSymbolTransforms
   BiShengIRTensorTransforms
   BiShengIRTransform
   BiShengIRHACCDialect
@@ -108,6 +109,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   BiShengIRHIVMVectorizeTransformOps
   BiShengIRTensorViewDialect
   BiShengIRHFusionAnalysis
+  BiShengIRHFusionTransformOps
   BiShengIRMathExtDialect
   BiShengIRAnnotationDialect
   BiShengIRScopeDialect

@@ -18,7 +18,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransformOps
   MLIRArithDialect
   MLIRFuncDialect
   BiShengIRHFusionDialect
-  BiShengIRHFusionTransforms
+  BiShengIRHIVMDialect
   BiShengIRHFusionUtils
   BiShengIRTransform
   MLIRIndexDialect

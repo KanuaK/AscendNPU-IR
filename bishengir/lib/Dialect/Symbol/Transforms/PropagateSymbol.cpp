@@ -19,6 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/Symbol/IR/Symbol.h"
 #include "bishengir/Dialect/Symbol/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"

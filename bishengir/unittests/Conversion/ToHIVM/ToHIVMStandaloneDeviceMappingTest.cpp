@@ -571,16 +571,34 @@ module {
   ASSERT_TRUE(regMod);
   auto memMod = parseModule(ctx, kReduceMaxUI);
   ASSERT_TRUE(memMod);
-  EXPECT_TRUE(succeeded(
+  auto matchesTarget = [](ModuleOp module, bool registerBased) {
+    if (failed(verify(module)) || countOps<linalg::ReduceOp>(module))
+      return false;
+    unsigned vectorMax = 0;
+    module.walk([&](hivm::VReduceOp op) {
+      if (op.getUnsignedSrc() &&
+          op.getArith().getReduceOp() == hivm::ReduceOperation::max)
+        ++vectorMax;
+    });
+    if (registerBased)
+      return vectorMax == 1 && countOps<hivm::VReduceOp>(module) == 1 &&
+             countOps<arith::MaxUIOp>(module) == 0;
+    return countOps<hivm::VReduceOp>(module) == 0 &&
+           countOps<scf::ForOp>(module) > 0 &&
+           countOps<arith::MaxUIOp>(module) == 1;
+  };
+  ASSERT_TRUE(succeeded(
       applyPartialConversion(*regMod, regTarget, std::move(regPatterns))));
-  EXPECT_TRUE(failed(
+  ASSERT_TRUE(succeeded(
       applyPartialConversion(*memMod, memTarget, std::move(memPatterns))));
+  EXPECT_TRUE(matchesTarget(*regMod, true));
+  EXPECT_TRUE(matchesTarget(*memMod, false));
 
   // Multi-threaded concurrent conversions with alternating targets.
   std::atomic<unsigned> failures{0};
   std::vector<std::thread> workers;
   for (int t = 0; t < 4; ++t) {
-    workers.emplace_back([t, &failures, kReduceMaxUI]() {
+    workers.emplace_back([t, &failures, &matchesTarget, kReduceMaxUI]() {
       DialectRegistry localRegistry;
       registerStandaloneDialects(localRegistry);
       MLIRContext localCtx(localRegistry);
@@ -595,7 +613,7 @@ module {
         bishengir::DeviceMappingOptions opts;
         opts.registerBased = isReg;
         LogicalResult res = runStandaloneMapping(*mod, opts);
-        if (isReg ? failed(res) : succeeded(res))
+        if (failed(res) || !matchesTarget(*mod, isReg))
           ++failures;
       }
     });

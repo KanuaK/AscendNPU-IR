@@ -53,6 +53,7 @@ enum class CVSchedulerMode {
 };
 
 namespace mlir {
+class OpPassManager;
 
 namespace hivm {
 
@@ -264,6 +265,9 @@ LogicalResult substituteMarkRealCoreType(Operation *op, const Pass &pass);
 
 // Create a pass to run the HIVM canonicalization pass pipeline on a function.
 std::unique_ptr<Pass> createHIVMCanonicalizationPipelinePass();
+
+/// Canonicalize a module between device transformations.
+void canonicalizationHIVMPipeline(OpPassManager &pm);
 
 // Create a pass to infer buffer size upper bounds from slice chains. Must
 // run before createSetBufferSizePass, which consumes the inserted marks.
