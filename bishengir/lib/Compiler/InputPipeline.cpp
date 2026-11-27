@@ -73,6 +73,7 @@ public:
     return "Import pre-tiled tensor compute, barriers and the Triton entry ABI";
   }
   void getDependentDialects(DialectRegistry &registry) const final {
+    hacc::func_ext::registerHACCDialectExtension(registry);
     registry.insert<hacc::HACCDialect, hivm::HIVMDialect, linalg::LinalgDialect,
                     arith::ArithDialect, tensor::TensorDialect>();
   }

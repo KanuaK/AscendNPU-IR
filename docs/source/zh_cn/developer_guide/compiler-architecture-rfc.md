@@ -181,12 +181,12 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 
 | 已接入的环节 | 代码和可单独观察的结果 |
 | --- | --- |
-| 入口、数值与矩阵映射（F01–F03、F05） | 标准输入导入 kernel ABI，把张量算术转成 Linalg，按设备能力映射矩阵和向量操作。旧前端可以给浮点缩窄附加 RINT 提示，标准路径将其转成 `arith.truncf` 的就近偶数舍入。专用舍入与饱和由有 verifier 的 `hivm.hir.device_cast` 保留。[标准与混合输入单测](../../../../bishengir/unittests/Conversion/ToHIVM) · [数值 lowering 用例](../../../../bishengir/test/Conversion/ArithToHIVMAVE) |
+| 入口、数值与矩阵映射（F01–F03、F05） | 标准输入导入 kernel ABI。一个自定义指令的 GM 指针若来自条件选择或循环，适配器沿各条控制流边找出可能提供地址的入口形参。前端把张量算术转成 Linalg，设备映射再按硬件能力选择矩阵和向量操作。旧前端可以给浮点缩窄附加 RINT 提示，标准路径将其转成 `arith.truncf` 的就近偶数舍入。专用舍入与饱和由有 verifier 的 `hivm.hir.device_cast` 保留。[标准与混合输入单测](../../../../bishengir/unittests/Conversion/ToHIVM) · [数值 lowering 用例](../../../../bishengir/test/Conversion/ArithToHIVMAVE) |
 | 分核、VF、流水、分配与同步（F07、F09–F12，P04、P08、P10–P11） | V1/V2 管线调用公共阶段构造器。分核处理 AIC/AIV 与核数比例，VF 合并检查符号可见性，流水调度器输出顺序与跨迭代依赖，存储规划检查带 stride 的占用与生命周期，图同步求解器使用切片相交判定。可分别检查调度结果、字节跨度与事件。[转换模块](../../../../bishengir/lib/Transforms) · [模块单测](../../../../bishengir/unittests/Transforms) |
 | workspace 与设备文件（F13–F14） | Host 与 Device 的 tiling 参数按同一顺序打包，常量沿每条调用边传播。Host 回调和 Device 取址按同一入口计算 workspace 大小，覆盖混合核公共区、私有区和旋转槽。设备链接成功后才发布目标文件。[tiling ABI 单测](../../../../bishengir/unittests/Target/ABI/TilingTest.cpp) · [workspace 用例](../../../../bishengir/test/Conversion/LowerMemRefExt) · [链接器单测](../../../../bishengir/unittests/Target/CodeGen) |
 | 调用方验收 | Triton-Ascend 用例显式核对实际加载的候选编译器，以独立缓存编译，设备返回值与 CPU 参考对比。用例包含非整块加法、行求和、softmax、带并列值和全 NaN 输入的两种 argmax，以及矩阵乘。[设备用例](../../../../integration/triton_ascend/test_compiler_architecture.py) |
 
-HFusion 迁移从预分块 SIMD 入口开始。符合标准输入条件时，设备映射可独立链接，950 默认选用 V2。现有 Triton 传入的编译选项继续有效。遇到旧算子、尚未迁移的属性或图分块时，编译器走兼容入口。Host/Device 共用的 tiling 布局、调用点和大小回调已移入 `Target/ABI`，完整图流水线的张量规范化仍会链接 HFusion。当前整套 CLI 仍然链接 HFusion，图融合、Host tiling 策略选择、历史 950 V1 和部分 CPU 执行转换仍使用它的实现。第 3.3 节的整产品关闭兼容库验收仍待完成。自定义算子、通信与观测沿用原有实现。[兼容接口](../../../../bishengir/lib/Compat/HFusion/CompilerInterfaces.cpp) · [图变换](../../../../bishengir/lib/Transforms/Tensor/KernelTransforms.cpp) · [Host tiling](../../../../bishengir/lib/Target/ABI/Tiling.cpp)
+HFusion 迁移从预分块 SIMD 入口开始。符合标准输入条件时，设备映射可独立链接，950 默认选用 V2。现有 Triton 传入的编译选项继续有效。遇到旧算子、尚未迁移的属性或图分块时，编译器走兼容入口。Host/Device 共用的 tiling 布局、调用点和大小回调已移入 `Target/ABI`，图流水线在 ABI 转换前后各自处理张量规范化。当前整套 CLI 仍然链接 HFusion，图融合、Host tiling 策略选择、历史 950 V1 和部分 CPU 执行转换仍使用它的实现。第 3.3 节的整产品关闭兼容库验收仍待完成。自定义算子、通信与观测沿用原有实现。[兼容接口](../../../../bishengir/lib/Compat/HFusion/CompilerInterfaces.cpp) · [图变换](../../../../bishengir/lib/Transforms/Tensor/KernelTransforms.cpp) · [Host tiling ABI](../../../../bishengir/lib/Target/ABI/PackTilingData.cpp)
 
 [revision]: https://gitcode.com/Ascend/AscendNPU-IR/commit/9cadf4810d8f569512eccd46015ab2793e3e8c1d
 [fork]: https://github.com/KanuaK/AscendNPU-IR/tree/refactor/compiler-architecture

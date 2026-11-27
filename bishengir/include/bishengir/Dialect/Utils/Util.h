@@ -490,6 +490,11 @@ int checkDefsAllWithCondition(Value v,
 int checkDefsAnyWithCondition(Value v,
                               const std::function<int(Operation *op)> &condFn);
 
+/// Collect every distinct source of a forwarded memref, including entry
+/// arguments, allocations and unrecognized producers. A loop-carried value
+/// can have several sources. The query stops at opaque storage boundaries.
+SmallVector<Value> collectMemRefOrigins(Value memref);
+
 /// Try to trace back the current mermef-typed value to the source values.
 SmallVector<Value> tracebackMemRefVec(Value memrefVal);
 

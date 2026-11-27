@@ -24,6 +24,8 @@
 #include "bishengir/Dialect/MemRef/IR/MemRefImpl.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "bishengir/Dialect/Tensor/IR/TensorImpl.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "llvm/ADT/SetVector.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -130,8 +132,9 @@ SmallVector<Value> tracebackImpl(Value memrefVal) {
   } else if (auto op = dyn_cast<hivm::BitcastOp>(def)) {
     result.emplace_back(op.getSrc());
   } else if (auto op = dyn_cast<UnrealizedConversionCastOp>(def)) {
-    result.emplace_back(
-        op.getOperand(cast<OpResult>(memrefVal).getResultNumber()));
+    unsigned index = cast<OpResult>(memrefVal).getResultNumber();
+    if (index < op.getNumOperands())
+      result.emplace_back(op.getOperand(index));
   } else if (auto op = dyn_cast<scf::ForOp>(def)) {
     // trace back memref.alloc support scf.for
     result.emplace_back(
@@ -1477,6 +1480,85 @@ bool utils::areShapesAligned(ArrayRef<int64_t> staticShapes,
       return false;
   }
   return true;
+}
+
+/// Collect the inputs that can forward this particular storage identity.
+/// A null source represents a block argument produced by a terminator.
+static SmallVector<Value> getMemRefOriginInputs(Value value) {
+  if (auto arg = dyn_cast<BlockArgument>(value)) {
+    Block *block = arg.getOwner();
+    unsigned index = arg.getArgNumber();
+    if (!block->hasNoPredecessors()) {
+      SmallVector<Value> sources;
+      for (auto pred = block->pred_begin(); pred != block->pred_end(); ++pred) {
+        auto branch = dyn_cast<BranchOpInterface>((*pred)->getTerminator());
+        if (!branch) {
+          sources.push_back(Value{});
+          continue;
+        }
+        auto operands = branch.getSuccessorOperands(pred.getSuccessorIndex());
+        sources.push_back(index < operands.size() ? operands[index] : Value{});
+      }
+      return sources;
+    }
+    if (auto loop = dyn_cast<scf::WhileOp>(block->getParentOp())) {
+      if (arg.getParentRegion() == &loop.getBefore())
+        return {loop.getInits()[index], loop.getYieldOp().getOperand(index)};
+      return {loop.getConditionOp().getArgs()[index]};
+    }
+  }
+
+  if (auto loop = value.getDefiningOp<scf::WhileOp>())
+    return {loop.getConditionOp()
+                .getArgs()[cast<OpResult>(value).getResultNumber()]};
+  Operation *def = value.getDefiningOp();
+  if (isa_and_nonnull<scf::IndexSwitchOp, scf::ExecuteRegionOp>(def)) {
+    SmallVector<Value> sources;
+    unsigned index = cast<OpResult>(value).getResultNumber();
+    for (Region &region : def->getRegions())
+      for (Block &block : region)
+        if (auto yield = dyn_cast<scf::YieldOp>(block.getTerminator()))
+          sources.push_back(yield.getOperand(index));
+    return sources;
+  }
+  if (auto castOp = value.getDefiningOp<UnrealizedConversionCastOp>()) {
+    // Only the identity fold has a storage-preserving contract.
+    if (castOp.getNumOperands() == 1 && castOp.getNumResults() == 1 &&
+        castOp.getOperand(0).getType() == value.getType())
+      return {castOp.getOperand(0)};
+    return {};
+  }
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+  if (auto toBuffer = value.getDefiningOp<bufferization::ToMemrefOp>()) {
+#else
+  if (auto toBuffer = value.getDefiningOp<bufferization::ToBufferOp>()) {
+#endif
+    Value tensorValue = toBuffer.getTensor();
+    while (auto castOp = tensorValue.getDefiningOp<tensor::CastOp>())
+      tensorValue = castOp.getSource();
+    if (auto roundTrip = tensorValue.getDefiningOp<bufferization::ToTensorOp>())
+      return {roundTrip.getOperand()};
+    return {};
+  }
+  return tracebackImpl(value);
+}
+
+SmallVector<Value> utils::collectMemRefOrigins(Value memref) {
+  llvm::SetVector<Value> pending, origins;
+  pending.insert(memref);
+  for (size_t i = 0; i < pending.size(); ++i) {
+    Value value = pending[i];
+    SmallVector<Value> inputs = getMemRefOriginInputs(value);
+    if (inputs.empty())
+      origins.insert(value);
+    for (Value input : inputs) {
+      if (input)
+        pending.insert(input);
+      else
+        origins.insert(value);
+    }
+  }
+  return origins.takeVector();
 }
 
 SmallVector<Value> utils::tracebackMemRefVec(Value memrefVal) {

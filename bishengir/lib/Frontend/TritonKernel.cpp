@@ -52,6 +52,11 @@ bishengir::frontend::importTritonKernelABI(ModuleOp module) {
   auto status = module.walk([&](func::FuncOp function) {
     if (!function->hasAttr("global_kernel"))
       return WalkResult::advance();
+    if (!isa<hacc::HACCFunction>(function.getOperation())) {
+      function.emitOpError(
+          "Triton ABI import requires the HACC function extension");
+      return WalkResult::interrupt();
+    }
     KernelEntry entry{function, std::nullopt, std::nullopt};
     if (failed(
             getHiddenArgument(function, "WorkspaceArgIdx", entry.workspace)) ||
@@ -90,15 +95,12 @@ bishengir::frontend::importTritonKernelABI(ModuleOp module) {
           op->emitOpError("gm_addr_args_indices must name a memref operand");
           return WalkResult::interrupt();
         }
-        auto entryRoot = [&](Value v) {
-          auto arg = dyn_cast<BlockArgument>(v);
-          return function && arg && arg.getOwner() == &function.front();
-        };
-        // Both arms of a select or loop may carry independent entry pointers.
-        for (Value root :
-             mlir::utils::tracebackMemRefVecByTargetFn(address, entryRoot)) {
-          if (!entryRoot(root)) {
-            op->emitWarning("GM operand does not resolve to a kernel argument");
+        auto origins = mlir::utils::collectMemRefOrigins(address);
+        bool hasUnknown = origins.empty();
+        for (Value root : origins) {
+          auto arg = dyn_cast<BlockArgument>(root);
+          if (!function || !arg || arg.getOwner() != &function.front()) {
+            hasUnknown = true;
             continue;
           }
           auto type = dyn_cast<MemRefType>(root.getType());
@@ -107,9 +109,11 @@ bishengir::frontend::importTritonKernelABI(ModuleOp module) {
                 "a GM kernel address requires a rank-one memref descriptor");
             return WalkResult::interrupt();
           }
-          gmArguments.emplace_back(function,
-                                   cast<BlockArgument>(root).getArgNumber());
+          gmArguments.emplace_back(function, arg.getArgNumber());
         }
+        if (hasUnknown)
+          op->emitWarning(
+              "GM operand does not resolve to a kernel argument on every path");
       }
       return WalkResult::advance();
     });

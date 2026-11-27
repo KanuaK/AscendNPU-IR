@@ -10,6 +10,7 @@
 #include "bishengir/Compiler/InputPipeline.h"
 #include "bishengir/Conversion/ToHIVM/DeviceMapping.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -48,6 +49,10 @@ TEST(CompilerInput, TiledAddAndTwoCallsToOneDebugDeclaration) {
   pm.addPass(bishengir::compiler::createImportStandardKernelPass());
   pm.addPass(bishengir::createStandardToHIVMPass());
   ASSERT_TRUE(succeeded(pm.run(*module)));
+  auto kernel = module->lookupSymbol<mlir::func::FuncOp>("add");
+  ASSERT_TRUE(kernel);
+  EXPECT_TRUE(mlir::hacc::utils::isDeviceEntry(kernel));
+  EXPECT_FALSE(kernel->hasAttr("global_kernel"));
   EXPECT_FALSE(module->lookupSymbol("triton_print_0"));
   unsigned adds = 0, barriers = 0, prints = 0;
   module->walk([&](hivm::VAddOp) { ++adds; });

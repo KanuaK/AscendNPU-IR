@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HFusion/IR/HFusionImpl.h"
@@ -185,6 +186,10 @@ struct AdaptTritonKernelPass
   using AdaptTritonKernelBase<AdaptTritonKernelPass>::AdaptTritonKernelBase;
 
 public:
+  void getDependentDialects(DialectRegistry &registry) const override {
+    AdaptTritonKernelBase::getDependentDialects(registry);
+    hacc::func_ext::registerHACCDialectExtension(registry);
+  }
   void runOnOperation() override;
 };
 
