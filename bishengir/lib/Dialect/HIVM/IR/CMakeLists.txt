@@ -112,6 +112,9 @@ add_bishengir_dialect_library(BiShengIRHIVMDialect
   BiShengIRCubeLoadCapabilityBindingIncGen
 
   LINK_LIBS PUBLIC
+  BiShengIRCustomBindings
+  BiShengIRMemoryTransforms
+  BiShengIRShmemSymbols
   BiShengIRAnnotationDialect
   BiShengIRScopeDialect
   BiShengIRMathExtDialect

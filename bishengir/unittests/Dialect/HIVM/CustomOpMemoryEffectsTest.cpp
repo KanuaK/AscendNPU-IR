@@ -15,7 +15,9 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HIVM/IR/CustomOp/DistributedTransformUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Extensions/Distributed/Shmem.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -28,6 +30,15 @@
 #include <memory>
 
 using namespace mlir;
+
+TEST(ShmemSymbolsCompatibility, PublishedHIVMNamesUseTheSameRules) {
+  EXPECT_TRUE(hivm::shmemCoreTypeInferFromPreOp.contains("aclshmem_fence"));
+  for (const auto &symbol : hivm::shmemCoreTypeInferFromPreOp)
+    EXPECT_TRUE(bishengir::distributed::inheritsProducerCore(symbol.getKey()));
+  EXPECT_TRUE(bishengir::distributed::forwardsOperandLayout(hivm::kShmemPtr));
+  EXPECT_TRUE(
+      bishengir::distributed::forwardsOperandLayout(hivm::kShmemConsumeToken));
+}
 
 namespace {
 

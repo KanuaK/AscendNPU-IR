@@ -11,6 +11,7 @@ add_bishengir_library(BiShengIRHIVMCLib
 
     LINK_LIBS PUBLIC
     BiShengIRDeviceLinker
+    BiShengIRShmemSymbols
     MLIRTargetLLVMIRExport
     BiShengIRHIVMCLibA3
     BiShengIRHIVMCLibA5

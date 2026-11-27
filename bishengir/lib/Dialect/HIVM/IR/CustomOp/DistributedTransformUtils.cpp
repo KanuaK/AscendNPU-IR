@@ -16,21 +16,15 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/IR/CustomOp/DistributedTransformUtils.h"
+#include "bishengir/Extensions/Distributed/Shmem.h"
 
-namespace mlir {
-namespace hivm {
+namespace mlir::hivm {
+bool isDistributedTypeCustomOp(Operation *op) {
+  return op->hasAttr(hivm::IsDistributedAttr::name) &&
+         (llvm::isa<hivm::CustomOp>(op) || llvm::isa<hivm::CustomMacroOp>(op));
+}
 
-const llvm::StringSet<> shmemCoreTypeInferFromPreOp = {
-    "aclshmem_int64_p",          "aclshmem_int32_p",
-    "aclshmem_int16_p",          "aclshmem_int8_p",
-    "aclshmem_uint64_p",         "aclshmem_uint32_p",
-    "aclshmem_uint16_p",         "aclshmem_uint8_p",
-    "aclshmemx_signal_op",       "aclshmem_fence",
-    "aclshmemx_mte_quiet",       "aclshmem_atomic_add_int64",
-    "aclshmem_atomic_add_uint64"};
-
-const std::string kShmemPtr = "aclshmem_ptr";
-const std::string kShmemConsumeToken = "aclshmem_consume_token";
-
-} // namespace hivm
-} // namespace mlir
+bool isShmemNotifyCustomOp(CustomOp op) {
+  return bishengir::distributed::inheritsProducerCore(op.getSymbol());
+}
+} // namespace mlir::hivm

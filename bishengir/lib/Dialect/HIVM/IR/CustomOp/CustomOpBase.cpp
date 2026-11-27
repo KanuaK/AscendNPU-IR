@@ -18,6 +18,8 @@
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMProtonOps.h"
+#include "bishengir/Extensions/Custom/OperandBindings.h"
+#include "bishengir/Transforms/Memory/StoragePlan.h"
 
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -496,15 +498,13 @@ static LogicalResult verifyCustomOpExtraBufferAttrs(CustomOpT op) {
 }
 
 template <typename CustomOpT>
-static IntegerAttr getInplaceOutputIndexAttr(Attribute binding) {
-  if constexpr (std::is_same_v<CustomOpT, CustomOp>) {
-    if (auto view = dyn_cast_or_null<ArrayAttr>(binding)) {
-      if (view.size() != 2 || !isa<AffineMapAttr>(view[1]))
-        return {};
-      binding = view[0];
-    }
-  }
-  return dyn_cast_or_null<IntegerAttr>(binding);
+static std::optional<bishengir::custom::InplaceBinding>
+getInplaceBinding(Attribute binding) {
+  using bishengir::custom::InplaceBindingForm;
+  constexpr auto form = std::is_same_v<CustomOpT, CustomOp>
+                            ? InplaceBindingForm::IndexOrByteView
+                            : InplaceBindingForm::IndexOnly;
+  return bishengir::custom::decodeInplaceBinding(binding, form);
 }
 
 template <typename CustomOpT>
@@ -523,12 +523,9 @@ static std::optional<int32_t> getInplaceInputIndexForOutput(CustomOpT op,
     if (!dict)
       continue;
 
-    auto inplaceOutAttr = getInplaceOutputIndexAttr<CustomOpT>(
-        dict.get(CustomOpT::kInplaceOutsAttrName));
-    if (!inplaceOutAttr)
-      continue;
-
-    if (inplaceOutAttr.getInt() == outputIdx)
+    auto binding =
+        getInplaceBinding<CustomOpT>(dict.get(CustomOpT::kInplaceOutsAttrName));
+    if (binding && binding->getOutputIndex(op.getOutputs().size()) == outputIdx)
       return static_cast<int32_t>(inputIdx);
   }
 
@@ -542,9 +539,9 @@ static LogicalResult verifyCustomOpInplaceOperandsAttr(CustomOpT op) {
   if (!argAttrs)
     return success();
 
-  llvm::DenseSet<int32_t> usedOutputs;
+  llvm::DenseSet<unsigned> usedOutputs;
   const int64_t numInputs = op.getInputs().size();
-  const int64_t numOutputs = op.getOutputs().size();
+  const unsigned numOutputs = op.getOutputs().size();
   bool hasByteAlias = false;
   for (auto [inputIdx, inputAttr] : llvm::enumerate(argAttrs)) {
     if (static_cast<int64_t>(inputIdx) >= numInputs)
@@ -555,8 +552,8 @@ static LogicalResult verifyCustomOpInplaceOperandsAttr(CustomOpT op) {
       continue;
 
     Attribute binding = dict.get(CustomOpT::kInplaceOutsAttrName);
-    auto inplaceOutAttr = getInplaceOutputIndexAttr<CustomOpT>(binding);
-    if (!inplaceOutAttr) {
+    auto decoded = getInplaceBinding<CustomOpT>(binding);
+    if (!decoded) {
       if (binding)
         return op.emitOpError() << CustomOpT::kInplaceOutsAttrName
                                 << (std::is_same_v<CustomOpT, CustomOp>
@@ -566,11 +563,12 @@ static LogicalResult verifyCustomOpInplaceOperandsAttr(CustomOpT op) {
       continue;
     }
 
-    int32_t outputIdx = inplaceOutAttr.getInt();
-    if (outputIdx < 0 || outputIdx >= numOutputs) {
+    auto outputIndex = decoded->getOutputIndex(numOutputs);
+    if (!outputIndex) {
       return op.emitOpError() << CustomOpT::kInplaceOutsAttrName
                               << " must be a valid outs operand index";
     }
+    unsigned outputIdx = *outputIndex;
     if (!usedOutputs.insert(outputIdx).second) {
       return op.emitOpError()
              << CustomOpT::kInplaceOutsAttrName
@@ -591,23 +589,29 @@ static LogicalResult verifyCustomOpInplaceOperandsAttr(CustomOpT op) {
         auto input = dyn_cast<RankedTensorType>(inputType);
         auto output = dyn_cast<RankedTensorType>(outputType);
         if (!input || !output || !input.hasStaticShape() ||
-            !output.hasStaticShape() || input.getNumElements() == 0 ||
-            output.getNumElements() == 0 ||
+            !output.hasStaticShape() ||
+            llvm::is_contained(input.getShape(), 0) ||
+            llvm::is_contained(output.getShape(), 0) ||
             !isa<IntegerType, FloatType>(input.getElementType()) ||
             !isa<IntegerType, FloatType>(output.getElementType()) ||
             input.getElementTypeBitWidth() % 8 ||
             output.getElementTypeBitWidth() % 8 || hasByteAlias)
           return op.emitOpError(
               "inplace_outs supports one static byte-view tensor pair");
-        if (!isa<ArrayAttr>(binding) &&
-            output.getNumElements() * output.getElementTypeBitWidth() >
-                input.getNumElements() * input.getElementTypeBitWidth())
+        auto inputBytes = bishengir::memory::getContiguousStorageBytes(
+            input.getShape(), input.getElementTypeBitWidth());
+        auto outputBytes = bishengir::memory::getContiguousStorageBytes(
+            output.getShape(), output.getElementTypeBitWidth());
+        if (failed(inputBytes) || failed(outputBytes))
+          return op.emitOpError(
+              "inplace_outs storage byte size is not representable");
+        if (!decoded->byteView && *outputBytes > *inputBytes)
           return op.emitOpError(
               "inplace_outs output byte view exceeds the input capacity");
         hasByteAlias = true;
         continue;
       }
-      if (isa<ArrayAttr>(binding))
+      if (decoded->byteView)
         return op.emitOpError("inplace_outs affine map requires different "
                               "input and output types");
     }
@@ -814,8 +818,9 @@ static bool isInplaceInputOperand(CustomOpT op, OpOperand &operand) {
   if (!dict)
     return false;
 
-  return getInplaceOutputIndexAttr<CustomOpT>(
-             dict.get(CustomOpT::kInplaceOutsAttrName)) != nullptr;
+  auto binding =
+      getInplaceBinding<CustomOpT>(dict.get(CustomOpT::kInplaceOutsAttrName));
+  return binding && binding->getOutputIndex(op.getOutputs().size()).has_value();
 }
 
 template <typename CustomOpT>

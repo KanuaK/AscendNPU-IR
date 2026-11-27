@@ -21,6 +21,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/Transforms/BufferizableOpInterfaceImpl.h"
+#include "bishengir/Extensions/Custom/OperandBindings.h"
+#include "bishengir/Transforms/Memory/StoragePlan.h"
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
@@ -318,11 +320,11 @@ getByteAliasBufferOperands(CustomOp op, std::pair<unsigned, unsigned> alias,
 }
 
 static std::pair<Value, Value> replaceByteAliasAlloc(memref::AllocOp alloc,
+                                                     int64_t bytes,
                                                      Location loc,
                                                      RewriterBase &rewriter) {
   rewriter.setInsertionPoint(alloc);
   auto type = alloc.getType();
-  int64_t bytes = type.getNumElements() * type.getElementTypeBitWidth() / 8;
   auto byteType = MemRefType::get({bytes}, rewriter.getI8Type(), AffineMap{},
                                   type.getMemorySpace());
   auto raw = rewriter.create<memref::AllocOp>(loc, byteType);
@@ -348,9 +350,10 @@ static LogicalResult bufferizeByteAliasOutputs(
   MemRefType pType = MemRefType::Builder(cast<MemRefType>(*outputType))
                          .setMemorySpace(scoreType.getMemorySpace());
   auto rootType = cast<MemRefType>(root.getType());
-  int64_t flatElements = rootType.getNumElements() *
-                         rootType.getElementTypeBitWidth() /
-                         pType.getElementTypeBitWidth();
+  // The root is a one-dimensional byte allocation. Divide in bytes to keep
+  // representable byte spans out of a potentially overflowing bit product.
+  int64_t flatElements =
+      rootType.getDimSize(0) / (pType.getElementTypeBitWidth() / 8);
   auto flatType = MemRefType::get({flatElements}, pType.getElementType(),
                                   AffineMap{}, pType.getMemorySpace());
   auto flat = rewriter.create<memref::ViewOp>(op.getLoc(), flatType, root, zero,
@@ -456,6 +459,11 @@ bufferizeSelectedByteAlias(CustomOp op, std::pair<unsigned, unsigned> alias,
   if (allocations[0].getType().getMemorySpace() !=
       allocations[1].getType().getMemorySpace())
     return reject();
+  auto bytes = bishengir::memory::getContiguousStorageBytes(
+      scoreType.getShape(), scoreType.getElementTypeBitWidth());
+  if (failed(bytes))
+    return op.emitOpError(
+        "inplace_outs storage byte size is not representable");
   // Acquire the remaining operands before replacing allocations.
   SmallVector<Value> operands;
   if (failed(
@@ -463,11 +471,13 @@ bufferizeSelectedByteAlias(CustomOp op, std::pair<unsigned, unsigned> alias,
     return failure();
   bool sameAllocation = allocations[0] == allocations[1];
   Value trueRoot =
-      replaceByteAliasAlloc(allocations[0], op.getLoc(), rewriter).first;
+      replaceByteAliasAlloc(allocations[0], *bytes, op.getLoc(), rewriter)
+          .first;
   Value falseRoot =
       sameAllocation
           ? trueRoot
-          : replaceByteAliasAlloc(allocations[1], op.getLoc(), rewriter).first;
+          : replaceByteAliasAlloc(allocations[1], *bytes, op.getLoc(), rewriter)
+                .first;
   // Select the same allocation for both views. The original branch keeps
   // its waits and other effects until ordinary canonicalization drops its
   // now-unused result.
@@ -522,13 +532,16 @@ bufferizeRequiredByteAlias(CustomOp op, std::pair<unsigned, unsigned> alias,
     root = view.getSource();
   }
   auto alloc = root.getDefiningOp<memref::AllocOp>();
-  int64_t bytes =
-      scoreType.getNumElements() * scoreType.getElementTypeBitWidth() / 8;
+  auto bytes = bishengir::memory::getContiguousStorageBytes(
+      scoreType.getShape(), scoreType.getElementTypeBitWidth());
+  if (failed(bytes))
+    return op.emitOpError(
+        "inplace_outs storage byte size is not representable");
   auto rootType = dyn_cast<MemRefType>(root.getType());
   bool byteRoot =
       rootType && rootType.getRank() == 1 &&
       rootType.getElementType().isInteger(8) && rootType.hasStaticShape() &&
-      rootType.getDimSize(0) == bytes && rootType.getLayout().isIdentity();
+      rootType.getDimSize(0) == *bytes && rootType.getLayout().isIdentity();
   bool typedRoot = rootType && rootType.getShape() == scoreType.getShape() &&
                    rootType.getElementType() == scoreType.getElementType() &&
                    rootType.getLayout().isIdentity();
@@ -544,7 +557,8 @@ bufferizeRequiredByteAlias(CustomOp op, std::pair<unsigned, unsigned> alias,
     return failure();
   if (!byteRoot) {
     bool directScore = score == root;
-    auto [raw, dense] = replaceByteAliasAlloc(alloc, op.getLoc(), rewriter);
+    auto [raw, dense] =
+        replaceByteAliasAlloc(alloc, *bytes, op.getLoc(), rewriter);
     root = raw;
     if (directScore)
       score = dense;
@@ -611,16 +625,19 @@ struct HIVMCustomOpInterface
                                   AffineMap{}, inputType->getMemorySpace());
       auto attrs = cast<DictionaryAttr>(custom->getAttrOfType<ArrayAttr>(
           CustomOp::kArgAttrsName)[alias->first]);
-      auto binding = attrs.getAs<ArrayAttr>(CustomOp::kInplaceOutsAttrName);
+      auto binding = bishengir::custom::decodeInplaceBinding(
+          attrs.get(CustomOp::kInplaceOutsAttrName),
+          bishengir::custom::InplaceBindingForm::IndexOrByteView);
       if (!binding)
+        return custom.emitOpError("invalid inplace_outs binding");
+      if (!binding->byteView)
         return type;
-      auto map = cast<AffineMapAttr>(binding[1]).getValue();
-      if (map.getNumDims() != output.getRank() ||
-          map.getNumResults() != output.getRank() || map.getNumSymbols())
-        return custom.emitOpError("invalid inplace_outs output view map");
-      auto offsetExpr = makeCanonicalStridedLayoutExpr(
-          output.getShape(), map.getResults(), custom.getContext());
-      auto layout = AffineMap::get(output.getRank(), 0, offsetExpr);
+      auto offsetExpr = bishengir::custom::linearizeByteView(
+          binding->byteView.getValue(), output.getShape());
+      if (failed(offsetExpr))
+        return custom.emitOpError(
+            "invalid or unrepresentable inplace_outs output view map");
+      auto layout = AffineMap::get(output.getRank(), 0, *offsetExpr);
       type = MemRefType::Builder(type).setLayout(AffineMapAttr::get(layout));
       SmallVector<int64_t> strides;
       int64_t offset;
@@ -629,17 +646,17 @@ struct HIVMCustomOpInterface
           llvm::any_of(strides, [](int64_t stride) { return stride < 0; }))
         return custom.emitOpError(
             "inplace_outs requires a static zero-offset output byte view");
-      int64_t span = 1;
-      for (auto [size, stride] : llvm::zip(type.getShape(), strides))
-        span += (size - 1) * stride;
-      auto input =
-          cast<RankedTensorType>(custom.getInputs()[alias->first].getType());
-      if (span * output.getElementTypeBitWidth() >
-          input.getNumElements() * input.getElementTypeBitWidth())
-        return custom.emitOpError(
-            "inplace_outs output byte view exceeds the input capacity");
       type = MemRefType::Builder(type).setLayout(
           StridedLayoutAttr::get(custom.getContext(), offset, strides));
+      auto span = bishengir::memory::getStaticStorageElements(type);
+      auto input =
+          cast<RankedTensorType>(custom.getInputs()[alias->first].getType());
+      auto inputBytes = bishengir::memory::getContiguousStorageBytes(
+          input.getShape(), input.getElementTypeBitWidth());
+      if (failed(span) || failed(inputBytes) ||
+          *span > *inputBytes / (output.getElementTypeBitWidth() / 8))
+        return custom.emitOpError(
+            "inplace_outs output byte view exceeds the input capacity");
       return type;
     }
     return bufferization::detail::defaultGetBufferType(value, options,

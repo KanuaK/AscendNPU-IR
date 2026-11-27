@@ -36,15 +36,10 @@ extern const std::string kShmemConsumeToken;
 
 /// Returns true when `op` is a distributed-marked `hivm.hir.custom` or
 /// `hivm.hir.custom_macro`.
-inline bool isDistributedTypeCustomOp(Operation *op) {
-  return op->hasAttr(hivm::IsDistributedAttr::name) &&
-         (llvm::isa<hivm::CustomOp>(op) || llvm::isa<hivm::CustomMacroOp>(op));
-}
+bool isDistributedTypeCustomOp(Operation *op);
 
 /// Returns true when `op` is a shmem notify custom op.
-inline bool isShmemNotifyCustomOp(CustomOp op) {
-  return shmemCoreTypeInferFromPreOp.contains(op.getSymbol());
-}
+bool isShmemNotifyCustomOp(CustomOp op);
 
 } // namespace hivm
 } // namespace mlir

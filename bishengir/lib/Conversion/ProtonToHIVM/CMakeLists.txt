@@ -16,6 +16,7 @@ add_bishengir_conversion_library(BiShengIRProtonToHIVM
     BiShengIRHACCDialect
     BiShengIRHACCUtils
     BiShengIRHIVMDialect
+    BiShengIRProtonScopes
     MLIRFuncDialect
     MLIRIR
     MLIRPass

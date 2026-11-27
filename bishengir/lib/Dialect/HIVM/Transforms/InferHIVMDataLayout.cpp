@@ -17,7 +17,6 @@
 #include "bishengir/Dialect/HIVM/Transforms/InferHIVMDataLayout.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/DMA/CubeLoad/CubeLoadCapabilityQuery.h"
-#include "bishengir/Dialect/HIVM/IR/CustomOp/DistributedTransformUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMInterfaces.h"
@@ -25,6 +24,7 @@
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Extensions/Distributed/Shmem.h"
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
@@ -957,20 +957,15 @@ void DataLayoutInferAndPropagateHelper::populateLayoutToHIVMCustom(
                     [](Type v) { return llvm::isa<BaseMemRefType>(v); }))
     return;
 
-  auto results = op->getResults();
-  // A3 CustomOp::getSymbol() returns std::string (empty string on missing).
-  std::string symbol = op.getSymbol();
-  llvm::StringRef symbolRef = symbol;
-  if (symbolRef.empty()) {
+  if (!bishengir::distributed::forwardsOperandLayout(op.getSymbol())) {
     op->emitWarning("unsupport hivm.custom symbol for infer results layout");
     return;
   }
-  if (symbolRef.starts_with(kShmemConsumeToken) ||
-      symbolRef.starts_with(kShmemPtr)) {
-    updateLayout(results, layout_info_[op->getOperand(0)], changed);
-  } else {
-    op->emitWarning("unsupport hivm.custom symbol for infer results layout");
+  if (op.getInputs().empty()) {
+    op->emitWarning("cannot infer SHMEM result layout without an input");
+    return;
   }
+  updateLayout(op->getResults(), layout_info_[op.getInputs().front()], changed);
 }
 
 //===----------------------------------------------------------------------===//

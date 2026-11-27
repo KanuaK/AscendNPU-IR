@@ -327,30 +327,6 @@ SmallVector<std::string> getLinkArgs() {
 #endif
 }
 
-bool isDebugOrShmemRelated(const ::llvm::StringRef &name) {
-  return name.starts_with("_mlir_ciface_print_") ||
-         name.starts_with("_mlir_ciface_assert_") ||
-         name.starts_with("_mlir_ciface_init_debug") ||
-         name.starts_with("_mlir_ciface_finish_debug") ||
-         name.starts_with("_mlir_ciface_aclshmem");
-}
-
-bool isDebugOrShmemPresent(ModuleOp moduleOp /* don't need & */) {
-  bool present = false;
-  moduleOp.walk([&](Operation *opInner) {
-    if (isa<LLVM::CallOp>(opInner)) {
-      LLVM::CallOp callOp = cast<LLVM::CallOp>(opInner);
-      ::std::optional<::llvm::StringRef> callee = callOp.getCallee();
-      if (callee.has_value() && isDebugOrShmemRelated(callee.value())) {
-        present = true;
-        return WalkResult::interrupt();
-      }
-    }
-    return WalkResult::advance();
-  });
-  return present;
-}
-
 void setMetadataForIntrinsicCall(llvm::CallInst *llCall,
                                  llvm::StringRef apiName,
                                  llvm::StringRef stubManglingName) {

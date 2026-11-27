@@ -8,6 +8,7 @@
 
 #include "bishengir/Tools/hivmc/Utility.h"
 #include "bishengir/Dialect/HIVMRegbaseIntrins/IR/HIVMRegbaseIntrins.h"
+#include "bishengir/Extensions/Distributed/Shmem.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Target/LLVMIR/Export.h"
 #include "llvm/ADT/SmallVector.h"
@@ -445,7 +446,7 @@ bool isDebugOrShmemRelated(const ::llvm::StringRef &name) {
          name.starts_with("_mlir_ciface_assert_") ||
          name.starts_with("_mlir_ciface_init_debug") ||
          name.starts_with("_mlir_ciface_finish_debug") ||
-         name.starts_with("_mlir_ciface_aclshmem");
+         distributed::isShmemRuntimeCall(name);
 }
 bool isDebugOrShmemPresent(ModuleOp moduleOp /* don't need & */) {
   bool present = false;
