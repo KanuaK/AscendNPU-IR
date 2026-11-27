@@ -1,5 +1,6 @@
 add_bishengir_library(BiShengIRAccessAnalysis
   SliceOverlap.cpp
+  BufferAliases.cpp
 
   ADDITIONAL_HEADER_DIRS
   ${BISHENGIR_MAIN_INCLUDE_DIR}/bishengir/Analysis/Access

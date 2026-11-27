@@ -17,6 +17,7 @@
 #ifndef BISHENG_DIALECT_HIVM_TRANSFORMS_PLAN_MEMORY_H
 #define BISHENG_DIALECT_HIVM_TRANSFORMS_PLAN_MEMORY_H
 
+#include "bishengir/Analysis/Access/BufferAliases.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACCInterfaces.h"
 #include "bishengir/Dialect/HIVM/Analysis/VFInplaceReuseAnalyzer.h"
@@ -418,7 +419,7 @@ public:
         planMemoryUBCopyBankMode(planMemoryUBCopyBankMode),
         randomSeed(randomSeed), randomGenerator(this->randomSeed) {}
 
-  void build();
+  LogicalResult build();
 
   /// linear operation info.
   SmallVector<std::unique_ptr<OpInfo>> linearOperation;
@@ -468,7 +469,7 @@ private:
   /// Return the special kinds of an eligible UB copy buffer.
   std::optional<BankBufferKinds> getBankBufferKinds(Value root);
 
-  void RecursionIR(Region *region, const Liveness &live);
+  WalkResult RecursionIR(Region *region, const Liveness &live);
 
   /// Get the buffer used within the loop and defined outside the loop.
   SmallVector<Value> GetLiveBuffersInLoop(LoopLikeOpInterface loopOp,
@@ -478,38 +479,27 @@ private:
   void UpdateInitAndResAlias(DestinationStyleOpInterface dstStyleOp);
 
   /// Recursive operation while.
-  void RecursiveWhileOp(scf::WhileOp whileOp, const Liveness &live);
+  WalkResult RecursiveWhileOp(scf::WhileOp whileOp, const Liveness &live);
 
-  /// Update while Op init args region iter args alias info.
-  void UpdateWhileOpInitArgsAlias(scf::WhileOp whileOp);
+  /// Record entry and backedge alternatives. Returns true when iterations
+  /// can carry different backing allocations.
+  bool recordLoopCarriedAlias(Value argument, Value init, Value backedge);
 
-  /// Update whileOp result buffer/region iter arg/yielded buffer args alias
-  /// info.
-  void UpdateWhileOpBufferAlias(scf::WhileOp whileOp);
-
-  /// Update ConditionOp operands buffer/whileOp after args alias info.
-  void UpdateConditionOpBufferAlias(scf::ConditionOp conditionOp);
+  /// A varying carry can be read by the next iteration after the operation
+  /// that last used its SSA name inside this iteration.
+  void protectLoopCarriedBuffers(ArrayRef<Value> varyingArguments);
 
   /// Recursive operation for.
-  void RecursiveForOp(scf::ForOp forOp, const Liveness &live);
-
-  /// Update for Op init args region iter args alias info.
-  void UpdateForOpInitArgsAlias(scf::ForOp forOp);
-
-  /// Update forOp result buffer/region iter arg/yielded buffer args alias info.
-  void UpdateForOpBufferAlias(scf::ForOp forOp);
+  WalkResult RecursiveForOp(scf::ForOp forOp, const Liveness &live);
 
   /// Recursive operation if.
-  void RecursiveIfOp(scf::IfOp ifOp, const Liveness &live);
+  WalkResult RecursiveIfOp(scf::IfOp ifOp, const Liveness &live);
 
   /// Update branch dest arg and operand buffer alias info.
   void UpdateBranchOpAlias(Block *brBlock, OperandRange destOperands);
 
-  /// Update buffer alias information for ifop.
-  void UpdateIfOpBufferAlias(scf::IfOp ifOp, scf::YieldOp yieldOp);
-
   /// Recursive operation scope.
-  void RecursiveScopeOp(scope::ScopeOp scopeOp, const Liveness &live);
+  WalkResult RecursiveScopeOp(scope::ScopeOp scopeOp, const Liveness &live);
 
   /// Update buffer alias information for scopeop.
   void UpdateScopeOpBufferAlias(scope::ScopeOp scopeOp,
@@ -518,15 +508,8 @@ private:
   /// Update and obtain op info information.
   OpInfo *UpdateLinearOperation(Operation *op);
 
-  /// Obtain all information about the buffer.
-  void UpdateOpBufferInfo(Operation *op, const ValueRange &results);
-
-  /// Generate buffer info.
-  BufferInfo GenerateBufferInfo(Operation *op, Value operand);
-
-  /// Obtain the buffer info of plan operation.
-  BufferInfo GetBufferInfo(Operation *op, Value operand,
-                           hivm::AddressSpace bufferScope);
+  /// Record a local or workspace allocation and its checked physical span.
+  LogicalResult recordAllocation(Value buffer, AddressSpace space);
 
   /// Process gen buffer based on the result value of op.
   void UpdateOpGenInfo(OpInfo *opInfo, const ValueRange &results);
@@ -540,28 +523,9 @@ private:
   /// Update temp buffer for ignoring inplace.
   void UpdateExtraBufferIgnoreInplace(const ValueRange &results);
 
-  /// Update the alias relationship between buffer and aliasBuffer according to
-  /// condition.
-  /// NOTE :
-  /// 1. aliasBuffersOfBuffer: the alias buffers of `buffer`, including `buffer`
-  /// itself
-  /// 2. aliasBuffersOfAliasBuffer: the alias buffers of `aliasBuffer`,
-  /// including `aliasBuffer` itself
-  void UpdateBuffer2AliasVec(Value buffer, Value aliasBuffer,
-                             const SetVector<Value> &aliasBuffersOfBuffer,
-                             const SetVector<Value> &aliasBuffersOfAliasBuffer,
-                             bool hasCond);
-
   /// Update the relationship of buffer aliases.
   void UpdateBufferAlias(Value buffer, Value aliasBuffer, bool hasCond = false,
                          bool isIgnoreInplace = false);
-
-  /// Find buffer cond pair from aliasVec.
-  std::optional<BufferCondPair *> FindBufferCondPair(Value buffer,
-                                                     Value aliasValue);
-
-  /// Get alias buffer information.
-  SmallVector<BufferCondPair> GetAliasBufferCondPairs(Value aliasBuffer) const;
 
   /// Get alias buffers.
   SetVector<Value> GetAliasBuffers(Value aliasBuffer) const;
@@ -579,9 +543,6 @@ private:
   /// Update store op information.
   void UpdateStoreOpInfo(OpInfo *opInfo, const Value storeValue,
                          const Liveness &live);
-
-  /// Check if it is local buffer with memory space
-  LogicalResult CheckLocalBufferAllocOp(Operation *op) const;
 
   /// kill buffer handle.
   void OpKillHandle(OpInfo *opInfo, const Liveness &live, Block *block);
@@ -681,7 +642,7 @@ private:
   DenseMap<Value, BufferStatus> buffer2status;
 
   /// map on buffer alias, and whether the alias buffer is conditional.
-  llvm::MapVector<Value, SmallVector<BufferCondPair>> buffer2AliasVec;
+  ::bishengir::access::BufferAliases aliases;
 
   int seqIndex{0};
 

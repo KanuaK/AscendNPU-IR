@@ -336,16 +336,18 @@ getCVMixIdAndAllocOpFromMarkOp(annotation::MarkOp markOp, int32_t &cvMixId) {
 
 } // namespace
 
-void MemLivenessAnalysis::build() {
+LogicalResult MemLivenessAnalysis::build() {
   Region &funcRegion = func_.getBody();
   Liveness live(func_);
   // Recursively obtaining IR information.
-  RecursionIR(&funcRegion, live);
+  if (RecursionIR(&funcRegion, live).wasInterrupted())
+    return failure();
   // Extend preload buffer lifetime from scope to parent for.
   PreprocessPreloadBuffersBufferLife();
   // the lifetime of the buffer.
   GenerateBufferLife();
   InitializeInplacePairList();
+  return success();
 }
 
 bool MemLivenessAnalysis::isLocalMemPlan() const {
@@ -356,21 +358,18 @@ bool MemLivenessAnalysis::isGlobalWorkSpaceMemPlan() const {
   return planMode == MemPlanMode::GLOBAL_WORKSPACE_PLAN;
 }
 
-void MemLivenessAnalysis::RecursionIR(Region *region, const Liveness &live) {
-  auto result = region->walk<WalkOrder::PreOrder>([&](Operation *op) {
+WalkResult MemLivenessAnalysis::RecursionIR(Region *region,
+                                            const Liveness &live) {
+  return region->walk<WalkOrder::PreOrder>([&](Operation *op) {
     // recursive control flow
     if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
-      RecursiveIfOp(ifOp, live);
-      return WalkResult::skip();
+      return RecursiveIfOp(ifOp, live);
     } else if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      RecursiveForOp(forOp, live);
-      return WalkResult::skip();
+      return RecursiveForOp(forOp, live);
     } else if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
-      RecursiveWhileOp(whileOp, live);
-      return WalkResult::skip();
+      return RecursiveWhileOp(whileOp, live);
     } else if (auto scopeOp = dyn_cast<scope::ScopeOp>(op)) {
-      RecursiveScopeOp(scopeOp, live);
-      return WalkResult::skip();
+      return RecursiveScopeOp(scopeOp, live);
     }
 
     // process operation
@@ -380,16 +379,23 @@ void MemLivenessAnalysis::RecursionIR(Region *region, const Liveness &live) {
       for (auto aliasPair : aliasPairs) {
         UpdateBufferAlias(aliasPair.first, aliasPair.second);
       }
-    } else if (isLocalMemPlan() && dyn_cast<memref::AllocOp>(op)) {
-      if (failed(CheckLocalBufferAllocOp(op))) {
+    } else if (auto alloc = dyn_cast<memref::AllocOp>(op);
+               alloc && isLocalMemPlan()) {
+      auto space = GetBufferSpaceAttr(alloc.getResult());
+      if (isSsbuffer(space) || !space ||
+          !LocalBufferSpace.count(space->getAddressSpace()) ||
+          !isLocalBufferForMemoryPlanning(space, enableMmadL0Planning)) {
+        alloc.emitOpError(
+            "expected an address space supported by local memory planning");
         return WalkResult::interrupt();
       }
-      UpdateOpBufferInfo(op, op->getResults());
-      return WalkResult::advance();
-    } else if (isGlobalWorkSpaceMemPlan() &&
-               dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(op)) {
-      UpdateOpBufferInfo(op, op->getResults());
-      return WalkResult::advance();
+      if (failed(recordAllocation(alloc.getResult(), space->getAddressSpace())))
+        return WalkResult::interrupt();
+    } else if (auto workspace =
+                   dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(op);
+               workspace && isGlobalWorkSpaceMemPlan()) {
+      if (failed(recordAllocation(workspace.getResult(), AddressSpace::GM)))
+        return WalkResult::interrupt();
     } else if (auto loadOp = dyn_cast<memref::LoadOp>(op)) {
       OpKillHandle(curOpInfo, live, op->getBlock());
     } else if (auto storeOp = dyn_cast<memref::StoreOp>(op)) {
@@ -433,9 +439,6 @@ void MemLivenessAnalysis::RecursionIR(Region *region, const Liveness &live) {
     }
     return WalkResult::advance();
   });
-  if (result == WalkResult::interrupt()) {
-    llvm::report_fatal_error("PlanMemory Traverse IR Failed! ");
-  }
 }
 
 void MemLivenessAnalysis::UpdateInitAndResAlias(
@@ -446,8 +449,7 @@ void MemLivenessAnalysis::UpdateInitAndResAlias(
   }
   for (auto [res, init] :
        llvm::zip(dstStyleOp->getResults(), dstStyleOp.getDpsInits())) {
-    auto *iter = buffer2AliasVec.find(init);
-    if (iter == buffer2AliasVec.end()) {
+    if (aliases.get(init).empty()) {
       continue;
     }
     auto tensorType = dyn_cast_or_null<TensorType>(res.getType());
@@ -464,173 +466,107 @@ OpInfo *MemLivenessAnalysis::UpdateLinearOperation(Operation *op) {
   return curOpInfo;
 }
 
-void MemLivenessAnalysis::UpdateForOpBufferAlias(scf::ForOp forOp) {
-  if (forOp.getResults().empty()) {
-    return;
+bool MemLivenessAnalysis::recordLoopCarriedAlias(Value argument, Value init,
+                                                 Value backedge) {
+  bool varying = backedge != argument && backedge != init;
+  UpdateBufferAlias(argument, init, varying);
+  if (varying)
+    UpdateBufferAlias(argument, backedge, /*hasCond=*/true);
+  return varying;
+}
+
+void MemLivenessAnalysis::protectLoopCarriedBuffers(
+    ArrayRef<Value> varyingArguments) {
+  for (Value argument : varyingArguments)
+    for (auto alias : aliases.get(argument)) {
+      auto it = bufferInfos.find(alias.value);
+      if (it != bufferInfos.end())
+        it->second.ignoreInplace = true;
+    }
+}
+
+WalkResult MemLivenessAnalysis::RecursiveForOp(scf::ForOp forOp,
+                                               const Liveness &live) {
+  auto *begin = UpdateLinearOperation(forOp);
+  UpdateOpGenInfo(begin, GetLiveBuffersInLoop(forOp, live));
+
+  SmallVector<Value> varyingArguments;
+  for (auto [argument, init, backedge, result] :
+       llvm::zip_equal(forOp.getRegionIterArgs(), forOp.getInitArgs(),
+                       forOp.getYieldedValues(), forOp.getResults())) {
+    bool varying = recordLoopCarriedAlias(argument, init, backedge);
+    // A zero-trip loop returns the initial value. Otherwise the result is
+    // the last value from the same carry.
+    UpdateBufferAlias(result, argument, varying);
+    if (varying)
+      varyingArguments.push_back(argument);
   }
-  if (!forOp.getRegionIterArgs().empty()) {
-    assert(forOp.getYieldedValues().size() == forOp.getRegionIterArgs().size());
-    assert(forOp.getInitArgs().size() == forOp.getRegionIterArgs().size());
-    for (auto [i, arg] : llvm::enumerate(forOp.getRegionIterArgs())) {
-      // yielded values alias region iter args.
-      UpdateBufferAlias(forOp.getYieldedValues()[i], arg);
+  if (RecursionIR(&forOp.getRegion(), live).wasInterrupted())
+    return WalkResult::interrupt();
+  protectLoopCarriedBuffers(varyingArguments);
+  auto *end = UpdateLinearOperation(forOp);
+  OpKillHandle(end, live, forOp->getBlock());
+  return WalkResult::skip();
+}
+
+WalkResult MemLivenessAnalysis::RecursiveWhileOp(scf::WhileOp whileOp,
+                                                 const Liveness &live) {
+  auto *begin = UpdateLinearOperation(whileOp);
+  UpdateOpGenInfo(begin, GetLiveBuffersInLoop(whileOp, live));
+
+  SmallVector<Value> varyingArguments;
+  auto forwarded = whileOp.getConditionOp().getArgs();
+  for (auto [argument, init, yielded] :
+       llvm::zip_equal(whileOp.getRegionIterArgs(), whileOp.getInits(),
+                       whileOp.getYieldedValues())) {
+    Value backedge = yielded;
+    // Recognize a condition operand forwarded unchanged through the after
+    // block. It may carry the same before argument on every iteration.
+    if (auto blockArg = dyn_cast<BlockArgument>(backedge);
+        blockArg && blockArg.getOwner() == whileOp.getAfterBody())
+      backedge = forwarded[blockArg.getArgNumber()];
+    if (recordLoopCarriedAlias(argument, init, backedge))
+      varyingArguments.push_back(argument);
+  }
+  // Before and after may have different arities. Each condition operand
+  // goes to the after block on true and to the matching result on false.
+  for (auto [value, afterArg, result] : llvm::zip_equal(
+           forwarded, whileOp.getAfterArguments(), whileOp.getResults())) {
+    UpdateBufferAlias(afterArg, value);
+    UpdateBufferAlias(result, value);
+  }
+  if (RecursionIR(&whileOp.getBefore(), live).wasInterrupted() ||
+      RecursionIR(&whileOp.getAfter(), live).wasInterrupted())
+    return WalkResult::interrupt();
+  protectLoopCarriedBuffers(varyingArguments);
+  auto *end = UpdateLinearOperation(whileOp);
+  OpKillHandle(end, live, whileOp->getBlock());
+  return WalkResult::skip();
+}
+
+WalkResult MemLivenessAnalysis::RecursiveIfOp(scf::IfOp ifOp,
+                                              const Liveness &live) {
+  (void)UpdateLinearOperation(ifOp);
+  if (!ifOp.getResults().empty()) {
+    for (auto [result, onTrue, onFalse] :
+         llvm::zip_equal(ifOp.getResults(), ifOp.thenYield().getOperands(),
+                         ifOp.elseYield().getOperands())) {
+      bool conditional = onTrue != onFalse;
+      UpdateBufferAlias(result, onTrue, conditional);
+      if (conditional)
+        UpdateBufferAlias(result, onFalse, /*hasCond=*/true);
     }
   }
-  assert(forOp->getResults().size() == forOp.getYieldedValues().size());
-  for (auto [i, arg] : llvm::enumerate(forOp.getYieldedValues())) {
-    // forOp result values alias region iter yielded values.
-    UpdateBufferAlias(forOp->getResult(i), arg);
-  }
-}
-
-void MemLivenessAnalysis::RecursiveForOp(scf::ForOp forOp,
-                                         const Liveness &live) {
-  // Process the operation of ForOp as follows:
-  // alloca %allocA
-  // %0 = scf.for %arg4 = %c0 to %c1024 step %c128 iter_args(%arg5 = %4)->
-  //      (memref<16x16x16xf16, #hivm.address_space<ub>>):
-  //          def(allocA)
-  //          ...
-  //          scf.yield %alloc0 : memref<16xf16,#hivm.address_space<ub>>
-  // need to handle kill buffer.
-  auto *forBeginSeq = UpdateLinearOperation(forOp.getOperation());
-  UpdateOpGenInfo(forBeginSeq, GetLiveBuffersInLoop(forOp, live));
-  UpdateForOpInitArgsAlias(forOp);
-  UpdateForOpBufferAlias(forOp);
-  RecursionIR(&forOp.getRegion(), live);
-
-  // Select-init loop-carried values use hasCond aliases, so
-  // InitializeInplacePairList will not mark the yielded dest ignoreInplace.
-  // Extra inplace of that dest onto a sibling loop-local src is still unsafe:
-  // the next iteration reads the dest as the iter_arg.
-  for (auto [init, yield] :
-       llvm::zip(forOp.getInitArgs(), forOp.getYieldedValues())) {
-    if (!init.getDefiningOp<arith::SelectOp>())
-      continue;
-    auto maybeAlloc = utils::tracebackMemRefToAlloc(yield);
-    if (!maybeAlloc.has_value())
-      continue;
-    auto *it = bufferInfos.find(maybeAlloc->getResult());
-    if (it != bufferInfos.end())
-      it->second.ignoreInplace = true;
-  }
-  auto *forEndSeq = UpdateLinearOperation(forOp.getOperation());
-  OpKillHandle(forEndSeq, live, forOp->getBlock());
-}
-
-void MemLivenessAnalysis::UpdateWhileOpInitArgsAlias(scf::WhileOp whileOp) {
-  if (whileOp.getInits().empty()) {
-    return;
-  }
-  assert(whileOp.getInits().size() == whileOp.getRegionIterArgs().size());
-  for (auto [iterArg, init] :
-       llvm::zip(whileOp.getRegionIterArgs(), whileOp.getInits())) {
-    // init args alias region iter args.
-    UpdateBufferAlias(iterArg, init);
-  }
-}
-
-void MemLivenessAnalysis::UpdateWhileOpBufferAlias(scf::WhileOp whileOp) {
-  if (whileOp.getResults().empty()) {
-    return;
-  }
-  if (!whileOp.getRegionIterArgs().empty()) {
-    assert(whileOp.getYieldedValues().size() ==
-           whileOp.getRegionIterArgs().size());
-    assert(whileOp.getInits().size() == whileOp.getRegionIterArgs().size());
-    for (auto [yieldVal, iterArg] :
-         llvm::zip(whileOp.getYieldedValues(), whileOp.getRegionIterArgs())) {
-      // yielded values alias region iter args.
-      UpdateBufferAlias(yieldVal, iterArg);
-    }
-  }
-  assert(whileOp->getResults().size() == whileOp.getAfterArguments().size());
-  for (auto [i, arg] : llvm::enumerate(whileOp.getAfterArguments())) {
-    // whileOp result values alias after-region args.
-    UpdateBufferAlias(whileOp->getResult(i), arg);
-  }
-}
-
-void MemLivenessAnalysis::UpdateConditionOpBufferAlias(
-    scf::ConditionOp conditionOp) {
-  auto whileOp = dyn_cast<scf::WhileOp>(conditionOp->getParentOp());
-  if (!whileOp || whileOp.getAfterArguments().empty()) {
-    return;
-  }
-  assert(whileOp.getAfterArguments().size() == conditionOp.getArgs().size());
-  for (auto [afterArg, condArg] :
-       llvm::zip(whileOp.getAfterArguments(), conditionOp.getArgs())) {
-    // whileOp after arguments alias condition operands.
-    UpdateBufferAlias(afterArg, condArg);
-  }
-}
-
-void MemLivenessAnalysis::RecursiveWhileOp(scf::WhileOp whileOp,
-                                           const Liveness &live) {
-  // Process the operation of WhileOp as follows:
-  // alloca %allocA
-  // %0 = scf.while (%arg0 = %init)
-  //          %1 = arith.cmpi eq, %arg1, %const
-  //          scf.condition(%1) %shared
-  //      do (%shared)
-  //          def(allocA)
-  //          ...
-  //          scf.yield %allocA
-  // need to handle kill buffer.
-  auto *whileBeginSeq = UpdateLinearOperation(whileOp.getOperation());
-  UpdateOpGenInfo(whileBeginSeq, GetLiveBuffersInLoop(whileOp, live));
-  UpdateWhileOpInitArgsAlias(whileOp);
-  UpdateWhileOpBufferAlias(whileOp);
-  UpdateConditionOpBufferAlias(whileOp.getConditionOp());
-  RecursionIR(&whileOp.getBefore(), live);
-  RecursionIR(&whileOp.getAfter(), live);
-  auto *whileEndSeq = UpdateLinearOperation(whileOp.getOperation());
-  OpKillHandle(whileEndSeq, live, whileOp->getBlock());
-}
-
-void MemLivenessAnalysis::UpdateForOpInitArgsAlias(scf::ForOp forOp) {
-  if (forOp.getInitArgs().empty()) {
-    return;
-  }
-  assert(forOp.getInitArgs().size() == forOp.getRegionIterArgs().size());
-  for (auto [i, arg] : llvm::enumerate(forOp.getInitArgs())) {
-    // init args alias region iter args.
-    UpdateBufferAlias(forOp.getRegionIterArgs()[i], arg);
-  }
-}
-
-void MemLivenessAnalysis::UpdateIfOpBufferAlias(scf::IfOp ifOp,
-                                                scf::YieldOp yieldOp) {
-  if (ifOp.getResults().empty()) {
-    return;
-  }
-  assert(ifOp->getResults().size() == yieldOp->getOperands().size());
-  for (auto [i, arg] : llvm::enumerate(yieldOp->getOperands())) {
-    // Multiple buffers involved, requiring one-to-one correspondence.
-    UpdateBufferAlias(ifOp->getResult(i), arg);
-  }
-}
-
-void MemLivenessAnalysis::RecursiveIfOp(scf::IfOp ifOp, const Liveness &live) {
-  // Process the operation of IfOp as follows:
-  // %0 = scf.if %cond -> (memref<16xf16, #hivm.address_space<ub>>)
-  //        scf.yield %alloc0: memref<16xf16, #hivm.address_space<ub>>
-  //      else:
-  //        scf.yield %alloc1 : memref<16xf16, #hivm.address_space<ub>>
-  (void)UpdateLinearOperation(ifOp.getOperation());
-  UpdateIfOpBufferAlias(ifOp, ifOp.thenYield());
+  if (RecursionIR(&ifOp.getThenRegion(), live).wasInterrupted())
+    return WalkResult::interrupt();
+  auto *end = UpdateLinearOperation(ifOp);
   if (ifOp.elseBlock()) {
-    UpdateIfOpBufferAlias(ifOp, ifOp.elseYield());
+    if (RecursionIR(&ifOp.getElseRegion(), live).wasInterrupted())
+      return WalkResult::interrupt();
+    end = UpdateLinearOperation(ifOp);
   }
-  RecursionIR(&ifOp.getThenRegion(), live);
-  auto *curIfElse = UpdateLinearOperation(ifOp.getOperation());
-
-  auto *curIfEnd = curIfElse;
-  if (ifOp.elseBlock()) {
-    RecursionIR(&ifOp.getElseRegion(), live);
-    curIfEnd = UpdateLinearOperation(ifOp.getOperation());
-  }
-  OpKillHandle(curIfEnd, live, ifOp->getBlock());
+  OpKillHandle(end, live, ifOp->getBlock());
+  return WalkResult::skip();
 }
 
 void MemLivenessAnalysis::UpdateBranchOpAlias(Block *brBlock,
@@ -658,15 +594,17 @@ void MemLivenessAnalysis::UpdateScopeOpBufferAlias(scope::ScopeOp scopeOp,
   }
 }
 
-void MemLivenessAnalysis::RecursiveScopeOp(scope::ScopeOp scopeOp,
-                                           const Liveness &live) {
+WalkResult MemLivenessAnalysis::RecursiveScopeOp(scope::ScopeOp scopeOp,
+                                                 const Liveness &live) {
   (void)UpdateLinearOperation(scopeOp.getOperation());
   auto &scopeRegion = scopeOp.getRegion();
   auto returnOp = cast<scope::ReturnOp>(scopeRegion.front().getTerminator());
   UpdateScopeOpBufferAlias(scopeOp, returnOp);
-  RecursionIR(&scopeRegion, live);
+  if (RecursionIR(&scopeRegion, live).wasInterrupted())
+    return WalkResult::interrupt();
   auto *scopeEndSeq = UpdateLinearOperation(scopeOp.getOperation());
   OpKillHandle(scopeEndSeq, live, scopeOp->getBlock());
+  return WalkResult::skip();
 }
 
 SmallVector<Value>
@@ -711,22 +649,6 @@ void MemLivenessAnalysis::UpdateMultiBufferInfo(annotation::MarkOp markOp,
     return;
   }
   buffer2MultiNum[memrefVal] = static_cast<uint64_t>(valAttr.getInt());
-}
-
-LogicalResult
-MemLivenessAnalysis::CheckLocalBufferAllocOp(Operation *op) const {
-  auto allocOp = dyn_cast<memref::AllocOp>(op);
-  assert(allocOp && "must be alloc op");
-  auto memorySpaceAttr = GetBufferSpaceAttr(allocOp.getResult());
-
-  // TODO: Remove this after plan mem support SSBUF alloc
-  assert(!isSsbuffer(memorySpaceAttr) &&
-         "Alloc on SSBUFFER is not yet supported!");
-  if (isLocalBufferForMemoryPlanning(memorySpaceAttr, enableMmadL0Planning)) {
-    return success();
-  }
-  allocOp.getOperation()->emitError("Alloc buffer not at UB space! ");
-  return failure();
 }
 
 bool MemLivenessAnalysis::isSkippableOp(Operation *op) const {
@@ -781,47 +703,10 @@ void MemLivenessAnalysis::UpdateOpTempGenInfo(OpInfo *opInfo) {
   }
 }
 
-void MemLivenessAnalysis::UpdateBuffer2AliasVec(
-    Value buffer, Value aliasBuffer,
-    const SetVector<Value> &aliasBuffersOfBuffer,
-    const SetVector<Value> &aliasBuffersOfAliasBuffer, bool hasCond) {
-  for (auto aliasBufferOfBuffer : aliasBuffersOfBuffer) {
-    auto bufferCondPair = FindBufferCondPair(buffer, aliasBufferOfBuffer);
-    auto bufferHasCond = bufferCondPair ? (*bufferCondPair)->second : false;
-    for (auto aliasBufferOfAliasBuffer : aliasBuffersOfAliasBuffer) {
-      auto aliasBufferCondPair =
-          FindBufferCondPair(aliasBuffer, aliasBufferOfAliasBuffer);
-      auto aliasBufferHasCond =
-          aliasBufferCondPair ? (*aliasBufferCondPair)->second : false;
-      bool resultCond = hasCond || bufferHasCond || aliasBufferHasCond;
-      auto newBufferPair =
-          FindBufferCondPair(aliasBufferOfBuffer, aliasBufferOfAliasBuffer);
-      if (newBufferPair) {
-        (*newBufferPair)->second = (*newBufferPair)->second || resultCond;
-      } else {
-        buffer2AliasVec[aliasBufferOfBuffer].push_back(
-            std::make_pair(aliasBufferOfAliasBuffer, resultCond));
-      }
-    }
-  }
-}
-
 void MemLivenessAnalysis::UpdateBufferAlias(Value buffer, Value aliasBuffer,
                                             bool hasCond,
                                             bool isIgnoreInplace) {
-  SetVector<Value> buffers = GetAliasBuffers(buffer);
-  SetVector<Value> aliasBuffers = GetAliasBuffers(aliasBuffer);
-  buffers.insert(buffer);
-  aliasBuffers.insert(aliasBuffer);
-
-  // update alias map info for each buffer
-  // e.g. if A alias B, C alias D, now update:
-  // A alias B,C,D; B alias A,C,D; and update C,D's condition
-  UpdateBuffer2AliasVec(buffer, aliasBuffer, buffers, aliasBuffers, hasCond);
-
-  // e.g. if A alias B, C alias D, now update:
-  // C alias A,B,D; D alias A,B,C; and update A,B's condition
-  UpdateBuffer2AliasVec(aliasBuffer, buffer, aliasBuffers, buffers, hasCond);
+  aliases.relate(buffer, aliasBuffer, hasCond);
 
   // AllocOp is DEFFINED, not AllocOp is UNDEFFINED.
   // The buffer of UNDEFFINED is only used as an alias buffer to
@@ -838,32 +723,11 @@ void MemLivenessAnalysis::UpdateBufferAlias(Value buffer, Value aliasBuffer,
   }
 }
 
-std::optional<BufferCondPair *>
-MemLivenessAnalysis::FindBufferCondPair(Value buffer, Value aliasValue) {
-  for (BufferCondPair bufferCondPair : buffer2AliasVec[buffer]) {
-    if (bufferCondPair.first == aliasValue) {
-      return &bufferCondPair;
-    }
-  }
-  return std::nullopt;
-}
-
-SmallVector<BufferCondPair>
-MemLivenessAnalysis::GetAliasBufferCondPairs(Value aliasBuffer) const {
-  auto *trueVar = buffer2AliasVec.find(aliasBuffer);
-  if (trueVar != buffer2AliasVec.end()) {
-    return trueVar->second;
-  }
-  return {};
-}
-
-SetVector<Value> MemLivenessAnalysis::GetAliasBuffers(Value aliasBuffer) const {
-  SetVector<Value> aliasBuffers;
-  auto aliasBufferPairVec = GetAliasBufferCondPairs(aliasBuffer);
-  for (auto aliasBufferPair : aliasBufferPairVec) {
-    aliasBuffers.insert(aliasBufferPair.first);
-  }
-  return aliasBuffers;
+SetVector<Value> MemLivenessAnalysis::GetAliasBuffers(Value buffer) const {
+  SetVector<Value> result;
+  for (auto alias : aliases.get(buffer))
+    result.insert(alias.value);
+  return result;
 }
 
 void MemLivenessAnalysis::UpdateStoreOpInfo(OpInfo *opInfo,
@@ -875,18 +739,6 @@ void MemLivenessAnalysis::UpdateStoreOpInfo(OpInfo *opInfo,
   UpdateOpGenInfo(opInfo, storeValues);
   // Collect kill buffers corresponding to operation.
   OpKillHandle(opInfo, live, opInfo->operation->getBlock());
-}
-
-void MemLivenessAnalysis::UpdateOpBufferInfo(Operation *op,
-                                             const ValueRange &results) {
-  for (const Value &operand : results) {
-    auto it = buffer2status.find(operand);
-    if (it != buffer2status.end()) {
-      continue;
-    }
-    bufferInfos[operand] = GenerateBufferInfo(op, operand);
-    buffer2status[operand] = BufferStatus::DEFFINED;
-  }
 }
 
 void MemLivenessAnalysis::UpdateOpGenInfo(OpInfo *opInfo,
@@ -1279,7 +1131,7 @@ void MemLivenessAnalysis::UpdateOpKillInfo(OpInfo *opInfo, Value operand,
   for (Value aliasBuffer : aliasBuffers) {
     auto iterBuffer = buffer2status.find(aliasBuffer);
     if (iterBuffer == buffer2status.end())
-      return;
+      continue;
     if (iterBuffer->second == BufferStatus::GENED) {
       if (IsPreloadBuffer(aliasBuffer)) {
         preloadBufferReuseableInfo[aliasBuffer].killInfo = opInfo;
@@ -1319,83 +1171,67 @@ bool MemLivenessAnalysis::AllDeadAfter(Operation *op, SetVector<Value> aliasVec,
   });
 }
 
-BufferInfo MemLivenessAnalysis::GenerateBufferInfo(Operation *op,
-                                                   Value operand) {
-  auto memorySpaceAttr = GetBufferSpaceAttr(operand);
-  // TODO: Remove this after plan mem support SSBUF alloc
-  if (isSsbuffer(memorySpaceAttr)) {
-    llvm_unreachable("Alloc-like on SSBUF is not yet supported!");
-  }
-
-  if (isLocalMemPlan() &&
-      isLocalBufferForMemoryPlanning(memorySpaceAttr, enableMmadL0Planning)) {
-    assert(memorySpaceAttr.has_value() && "buffer must has space!");
-    return GetBufferInfo(op, operand,
-                         memorySpaceAttr.value().getAddressSpace());
-  } else if (isGlobalWorkSpaceMemPlan() &&
-             isa<bishengir::memref_ext::AllocWorkspaceOp>(
-                 operand.getDefiningOp())) {
-    return GetBufferInfo(op, operand, hivm::AddressSpace::GM);
-  }
-  llvm::report_fatal_error("buffer must has BufferInfo !");
-}
-
-BufferInfo MemLivenessAnalysis::GetBufferInfo(Operation *op, Value operand,
-                                              hivm::AddressSpace bufferScope) {
-  BufferInfo bufferInfo;
-  bufferInfo.operation = op;
-  bufferInfo.bufferScope = bufferScope;
-  // Explicit slots may be in flight on different pipes after their last SSA
-  // use. Preserve their identity instead of inferring safe asynchronous reuse
-  // from SSA liveness. Views of a single allocation still share its storage.
-  bufferInfo.memoryUnique = requiresExplicitCubePlanning(
-      GetBufferSpaceAttr(operand), enableMmadL0Planning);
-  // get buffer size, now for static shape
-  Value traceValue = utils::tracebackMemRef(operand);
-  auto memRefType = cast<MemRefType>(traceValue.getType());
-  bufferInfo.bufferType = memRefType.getElementType();
-  auto elements = bishengir::memory::getStaticStorageElements(memRefType);
+LogicalResult MemLivenessAnalysis::recordAllocation(Value buffer,
+                                                    AddressSpace space) {
+  if (buffer2status.contains(buffer))
+    return success();
+  Operation *alloc = buffer.getDefiningOp();
+  auto type = cast<MemRefType>(buffer.getType());
+  auto elements = bishengir::memory::getStaticStorageElements(type);
   if (failed(elements))
-    llvm::report_fatal_error("cannot determine the static buffer storage span");
+    return alloc->emitOpError("cannot determine a static storage span for ")
+           << type;
+  if (!type.getElementType().isIntOrFloat())
+    return alloc->emitOpError(
+        "expected integer or floating-point storage elements");
   auto bits = llvm::checkedMul(
-      *elements, static_cast<int64_t>(memRefType.getElementTypeBitWidth()));
+      *elements, static_cast<int64_t>(type.getElementTypeBitWidth()));
   if (!bits)
-    llvm::report_fatal_error("buffer storage bit size overflow");
-  bufferInfo.constBits = *bits;
-  return bufferInfo;
+    return alloc->emitOpError("storage span exceeds the supported bit range");
+
+  BufferInfo info;
+  info.operation = alloc;
+  info.bufferScope = space;
+  info.bufferType = type.getElementType();
+  info.constBits = *bits;
+  // Explicit cube slots may be in flight after their last SSA use.
+  info.memoryUnique = requiresExplicitCubePlanning(GetBufferSpaceAttr(buffer),
+                                                   enableMmadL0Planning);
+  bufferInfos[buffer] = info;
+  buffer2status[buffer] = BufferStatus::DEFFINED;
+  return success();
 }
 
 void MemLivenessAnalysis::InitializeInplacePairList() {
   LDBG("-------------------------- AliasPair --------------------------\n");
   for (auto &[buffer, bufferInfo] : bufferInfos) {
     assert(memref_ext::isDefiningOpAllocLike(buffer));
-    auto *iter = buffer2AliasVec.find(buffer);
-    if (iter == buffer2AliasVec.end()) {
-      continue;
-    }
-    for (auto &aliasBufferPair : iter->second) {
-      auto &aliasBuffer = aliasBufferPair.first;
-      if (!memref_ext::isDefiningOpAllocLike(aliasBuffer)) {
+    for (auto [aliasBuffer, conditional] : aliases.get(buffer)) {
+      if (conditional || aliasBuffer == buffer)
         continue;
-      }
-      if (count(inplacePairList.begin(), inplacePairList.end(),
-                std::make_pair(buffer, aliasBuffer)) ||
-          count(inplacePairList.begin(), inplacePairList.end(),
-                std::make_pair(aliasBuffer, buffer))) {
+      // Liveness also tracks views, arguments and allocations owned by a
+      // different planning mode. Only entries in the same arena can be merged.
+      auto it = bufferInfos.find(aliasBuffer);
+      if (it == bufferInfos.end() ||
+          it->second.bufferScope != bufferInfo.bufferScope)
         continue;
-      }
-      LDBG("inplace pair: (buffer: "
-           << buffer << ", alias buffer: " << aliasBuffer << ")"
-           << " , condition: " << aliasBufferPair.second << "\n");
-      if (aliasBufferPair.second) {
-        continue;
-      }
-      auto *it = bufferInfos.find(aliasBuffer);
-      assert(it != bufferInfos.end() && "buffer Info need define before!");
       auto &aliasBufferInfo = it->second;
-      if (aliasBufferInfo.memoryUnique || bufferInfo.memoryUnique) {
+      if (aliasBufferInfo.memoryUnique || bufferInfo.memoryUnique)
         continue;
+      if (auto workspace =
+              buffer.getDefiningOp<bishengir::memref_ext::AllocWorkspaceOp>()) {
+        auto other =
+            aliasBuffer
+                .getDefiningOp<bishengir::memref_ext::AllocWorkspaceOp>();
+        if (!other || workspace.getWorkspaceArg() != other.getWorkspaceArg())
+          continue;
       }
+      if (llvm::is_contained(inplacePairList,
+                             std::make_pair(buffer, aliasBuffer)) ||
+          llvm::is_contained(inplacePairList,
+                             std::make_pair(aliasBuffer, buffer)))
+        continue;
+      LDBG("inplace pair: " << buffer << ", " << aliasBuffer << "\n");
       inplacePairList.emplace_back(std::make_pair(buffer, aliasBuffer));
       aliasBufferInfo.ignoreInplace = true;
       bufferInfo.ignoreInplace = true;
@@ -4016,53 +3852,22 @@ inline bool MemPlan::VerifyConflictStage0(
       bufferInfoIt2->second.memoryUnique) {
     return true;
   }
-  // Wider than a point is a real overlap. A point touch, including a [t, t]
-  // interval sitting inside a longer one, is inplace only when the buffers
-  // alive at that time are an inplacable pair.
-  for (auto [lo, hi] : e->bufferLifeVec.timeOverlaps(last->bufferLifeVec)) {
-    if (lo != hi)
-      return true;
-    SmallVector<BufferLifeView> left = e->bufferLifeVec.buffersAt(lo);
-    SmallVector<BufferLifeView> right = last->bufferLifeVec.buffersAt(lo);
-    // Empty -> Intersection point is not at the edge of interval -> it is a
-    // real overlap.
-    if (left.empty() || right.empty())
-      return true;
-    for (const BufferLifeView &life1 : left) {
-      for (const BufferLifeView &life2 : right) {
-        if (!IsInplacableBufferPairMatched(life1.buffer, life2.buffer,
-                                           stallPipelineInplacePairs))
-          return true;
-      }
-    }
-  }
-  // Conflict pairs are all in inplacableBufferPairs, which means can reuse
-  // memory, return not conflict. But it will cause pipeline stalls.
-  return false;
+  return e->bufferLifeVec.hasReuseConflict(last->bufferLifeVec, [&](Value lhs,
+                                                                    Value rhs) {
+    return IsInplacableBufferPairMatched(lhs, rhs, stallPipelineInplacePairs);
+  });
 }
 
 bool MemPlan::IsInplacableBufferPairMatched(
     Value buffer, Value conflictBuffer,
     SmallVector<ValuePair> &matchedPairs) const {
-  auto iter = buffer2storageEntry.find(buffer);
-  auto iter2 = buffer2storageEntry.find(conflictBuffer);
-  assert(iter != buffer2storageEntry.end() &&
-         iter2 != buffer2storageEntry.end());
-  auto *storageEntry = iter->second;
-  auto *conflictStorageEntry = iter2->second;
-  assert(storageEntry != nullptr && conflictStorageEntry != nullptr);
-  for (const auto &inplaceBuffer : storageEntry->inplaceBuffers) {
-    for (const auto &conflictInplaceBuffer :
-         conflictStorageEntry->inplaceBuffers) {
-      for (const auto &pair : inplacableBufferPairs) {
-        if ((inplaceBuffer == pair.first &&
-             conflictInplaceBuffer == pair.second) ||
-            (inplaceBuffer == pair.second &&
-             conflictInplaceBuffer == pair.first)) {
-          matchedPairs.emplace_back(inplaceBuffer, conflictInplaceBuffer);
-          return true;
-        }
-      }
+  // The two values are the owners live at this exact endpoint. A
+  // permission for another occupant of either address cannot justify reuse.
+  for (const auto &[lhs, rhs] : inplacableBufferPairs) {
+    if ((lhs == buffer && rhs == conflictBuffer) ||
+        (rhs == buffer && lhs == conflictBuffer)) {
+      matchedPairs.emplace_back(buffer, conflictBuffer);
+      return true;
     }
   }
   return false;
@@ -4514,7 +4319,8 @@ PlanAttemptStatus PlanMemoryPass::planMemoryAttempt(
       funcOp, this->memMode, this->disableTightlyCoupledBufferReuse,
       this->planMemoryUBCopyBankMode,
       /*randomSeed=*/startTcbPoolPlan ? 0 : attempt, enableMmadL0Planning);
-  memLiveness.build();
+  if (failed(memLiveness.build()))
+    return PlanAttemptStatus::EarlyEnd;
   // Preserve copy and TCB metadata before pool fallback changes liveness.
   memLiveness.collectUBCopyBankCopies(startTcbPoolPlan);
   if (startTcbPoolPlan && failed(tcbPoolPlan.adaptLiveness(memLiveness)))

@@ -3139,3 +3139,21 @@ module {
     return
   }
 }
+
+// -----
+
+func.func @unknown_local_span_inside_if(%take: i1, %n: index) {
+  scf.if %take {
+    // expected-error @below {{cannot determine a static storage span}}
+    %buffer = memref.alloc(%n) : memref<?xf32, #hivm.address_space<ub>>
+  }
+  return
+}
+
+// -----
+
+func.func @local_span_overflows_bits() {
+  // expected-error @below {{storage span exceeds the supported bit range}}
+  %buffer = memref.alloc() : memref<576460752303423488xi32, #hivm.address_space<ub>>
+  return
+}

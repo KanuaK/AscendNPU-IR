@@ -7,8 +7,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Transforms/Memory/StoragePlan.h"
-#include "bishengir/Dialect/HIVM/Transforms/BufferLifeVec.h"
+#include "bishengir/Transforms/Memory/BufferLifetimes.h"
 #include "bishengir/Transforms/Memory/StorageReuse.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/MLIRContext.h"
 
 #include "llvm/ADT/SmallVector.h"
 #include "gtest/gtest.h"
@@ -22,6 +27,32 @@ using namespace bishengir::memory;
 using llvm::SmallVector;
 
 namespace {
+
+TEST(StoragePlanTest, PhysicalSpanIncludesLayoutOffsetGapsAndReverseStrides) {
+  mlir::MLIRContext context;
+  mlir::OpBuilder builder(&context);
+  auto span = [&](llvm::ArrayRef<int64_t> shape, int64_t offset,
+                  llvm::ArrayRef<int64_t> strides) {
+    auto layout = mlir::StridedLayoutAttr::get(&context, offset, strides);
+    auto type = mlir::MemRefType::get(shape, builder.getF32Type(), layout);
+    return getStaticStorageElements(type);
+  };
+
+  // Addresses range from 2 through 14, measured from the allocated base.
+  auto padded = span({2, 3}, 6, {8, -2});
+  ASSERT_TRUE(llvm::succeeded(padded));
+  EXPECT_EQ(*padded, 15);
+  auto singleton = span({1, 3}, 2, {mlir::ShapedType::kDynamic, 1});
+  ASSERT_TRUE(llvm::succeeded(singleton));
+  EXPECT_EQ(*singleton, 5);
+  auto empty = span({0, 3}, 2, {8, 1});
+  ASSERT_TRUE(llvm::succeeded(empty));
+  EXPECT_EQ(*empty, 0);
+
+  EXPECT_TRUE(llvm::failed(span({2, 3}, 0, {8, -2})));
+  EXPECT_TRUE(llvm::failed(span({2}, 0, {mlir::ShapedType::kDynamic})));
+  EXPECT_TRUE(llvm::failed(span({2}, INT64_MAX, {1})));
+}
 
 TEST(StoragePlanTest, ContiguousStorageBytesSubByteAndNormal) {
   // Scalar (empty shape).
@@ -120,7 +151,7 @@ TEST(StorageReuseTest, BankResidueSatisfiesBothAlignmentAndAddressRange) {
 }
 
 TEST(StorageReuseTest, IntersectionsIncludeInteriorOfMergedLifetimes) {
-  mlir::hivm::BufferLifeVec group, use;
+  BufferLifetimes group, use;
   group.append({}, 0, 2);
   group.append({}, 2, 7);
   group.append({}, 7, 9);
@@ -129,6 +160,54 @@ TEST(StorageReuseTest, IntersectionsIncludeInteriorOfMergedLifetimes) {
   ASSERT_EQ(overlaps.size(), 1u);
   EXPECT_EQ(overlaps.front().first, 4);
   EXPECT_EQ(overlaps.front().second, 5);
+}
+
+TEST(StorageReuseTest, BoundaryReuseRequiresEverySimultaneousOwner) {
+  mlir::MLIRContext context;
+  mlir::OpBuilder builder(&context);
+  mlir::Block block;
+  auto fresh = [&] {
+    return block.addArgument(builder.getI32Type(), builder.getUnknownLoc());
+  };
+  auto first = fresh(), second = fresh(), output = fresh();
+  BufferLifetimes read, write;
+  read.append(first, 0, 3);
+  read.append(second, 1, 3);
+  write.append(output, 3, 7);
+  EXPECT_TRUE(read.hasReuseConflict(write, [&](mlir::Value a, mlir::Value b) {
+    return a == first && b == output;
+  }));
+  EXPECT_FALSE(read.hasReuseConflict(write, [&](mlir::Value a, mlir::Value b) {
+    return (a == first || a == second) && b == output;
+  }));
+}
+
+TEST(StorageReuseTest, InteriorPointCannotAuthorizeReuseFromRetainedOwners) {
+  mlir::MLIRContext context;
+  mlir::OpBuilder builder(&context);
+  mlir::Block block;
+  auto fresh = [&] {
+    return block.addArgument(builder.getI32Type(), builder.getUnknownLoc());
+  };
+  BufferLifetimes group, during, later;
+  group.append(fresh(), 0, 8);
+  group.append(fresh(), 3, 4);
+  during.append(fresh(), 3, 3);
+  later.append(fresh(), 9, 10);
+  auto allow = [](mlir::Value, mlir::Value) { return true; };
+  EXPECT_TRUE(group.hasReuseConflict(during, allow));
+  EXPECT_TRUE(during.hasReuseConflict(group, allow));
+  EXPECT_FALSE(group.hasReuseConflict(later, allow));
+}
+
+TEST(StorageReuseTest, AdjacentPositionsCanReachTheLastRepresentableTime) {
+  BufferLifetimes group, last;
+  group.append({}, INT64_MAX, INT64_MAX);
+  group.append({}, INT64_MAX - 1, INT64_MAX - 1);
+  group.append(group);
+  last.append({}, INT64_MAX, INT64_MAX);
+  EXPECT_TRUE(group.intersects(last));
+  EXPECT_EQ(group.timeOverlaps(last).size(), 1u);
 }
 
 } // namespace

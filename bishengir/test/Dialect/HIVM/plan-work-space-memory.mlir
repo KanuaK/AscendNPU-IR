@@ -119,3 +119,37 @@ module {
     return
   }
 }
+
+// -----
+
+func.func @unknown_workspace_span_in_a_loop(%n: index, %workspace: memref<?xi8>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  scf.for %i = %c0 to %n step %c1 {
+    // expected-error @below {{cannot determine a static storage span}}
+    %buffer = memref_ext.alloc_workspace(%n) from %workspace : from memref<?xi8> to memref<?xi8>
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @workspace_or_ordinary_allocation
+// CHECK: memref.alloc() : memref<16xi8>
+// CHECK: memref_ext.alloc_workspace() from {{.*}} offset = [{{.*}}]
+func.func @workspace_or_ordinary_allocation(
+    %workspace: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>},
+    %take: i1, %value: i8) -> i8 {
+  %local = memref.alloc() : memref<16xi8>
+  %ws = memref_ext.alloc_workspace() from %workspace : from memref<?xi8> to memref<16xi8>
+  %zero = arith.constant 0 : index
+  memref.store %value, %ws[%zero] : memref<16xi8>
+  memref.store %value, %local[%zero] : memref<16xi8>
+  %chosen = scf.if %take -> (memref<16xi8>) {
+    scf.yield %local : memref<16xi8>
+  } else {
+    scf.yield %ws : memref<16xi8>
+  }
+  %result = memref.load %chosen[%zero] : memref<16xi8>
+  return %result : i8
+}

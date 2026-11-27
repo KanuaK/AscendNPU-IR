@@ -23,6 +23,7 @@ endif()
 add_bishengir_unittest(BiShengIRSliceOverlapTests
   PARTIAL_SOURCES_INTENDED
   SliceOverlapTest.cpp
+  BufferAliasesTest.cpp
 )
 
 target_link_libraries(BiShengIRSliceOverlapTests PRIVATE
