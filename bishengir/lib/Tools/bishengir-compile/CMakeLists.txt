@@ -21,6 +21,25 @@ if(BISHENGIR_ENABLE_TRITON_COMPILE)
   )
 endif()
 
+add_bishengir_library(BiShengIRCompilePassDialects
+  CompileResultDialects.cpp
+
+  PARTIAL_SOURCES_INTENDED
+  DEPENDS
+  ${triton_deps}
+
+  LINK_LIBS PUBLIC
+  ${translation_libs}
+  ${dialect_libs}
+  BiShengIRBMUToLLVMIRTranslation
+  MLIRHACCToLLVMIRTranslation
+  MLIRHIVMToLLVMIRTranslation
+  MLIRHIVMRegbaseIntrinsToLLVMIRTranslation
+)
+if(BISHENGIR_ENABLE_TRITON_COMPILE)
+  target_link_libraries(BiShengIRCompilePassDialects PUBLIC TritonAggregateLib)
+endif()
+
 add_bishengir_library(BiShengIRCompileConfigLib
   BiShengIRCompileConfig.cpp
 
@@ -56,6 +75,7 @@ add_bishengir_library(BiShengIRCompileLib
   ${dialect_libs}
   ${extension_libs}
   BiShengIRCompileConfigLib
+  BiShengIRCompilePassDialects
   BiShengIRCompilerInput
   BiShengIRRetriablePassManager
   BiShengIRPass

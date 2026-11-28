@@ -38,7 +38,8 @@ OwningOpRef<ModuleOp> copyModule(ModuleOp from, MLIRContext &to) {
   }
   llvm::copy(data, buffer->getBufferStart());
   // This reader copies the blobs before the temporary buffer is released.
-  return parseSourceString<ModuleOp>(buffer->getBuffer(), &to);
+  return parseSourceString<ModuleOp>(
+      llvm::StringRef(buffer->getBufferStart(), data.size()), &to);
 }
 
 Location copyLocation(Location from, Location fallback) {
