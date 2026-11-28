@@ -32,11 +32,13 @@ constexpr size_t kPureElemwiseTilingCnt = 3;
 /// Scheduler for pure element wise kernels.
 class PureElemwiseScheduler : public SchedulerBase {
 public:
-  explicit PureElemwiseScheduler(func::FuncOp funcOpIn)
+  explicit PureElemwiseScheduler(func::FuncOp funcOpIn,
+                                 const AutoScheduleOptions &options = {})
       : SchedulerBase(funcOpIn,
                       std::make_unique<KernelInfo>(FusionKind::PureElemwise,
                                                    funcOpIn->getContext()),
-                      std::make_unique<TilingInfo>(kPureElemwiseTilingCnt)){};
+                      std::make_unique<TilingInfo>(kPureElemwiseTilingCnt),
+                      options) {};
 
 private:
   /// Implementation of tiling case and schedule sequence generation.

@@ -38,9 +38,11 @@ constexpr size_t kSingleCubeTilingCnt = 12;
 /// Scheduler for single cube kernels.
 class SingleCubeScheduler : public SchedulerBase {
 public:
-  explicit SingleCubeScheduler(func::FuncOp funcOpIn)
+  explicit SingleCubeScheduler(func::FuncOp funcOpIn,
+                               const AutoScheduleOptions &options = {})
       : SchedulerBase(funcOpIn, std::make_unique<KernelInfo>(),
-                      std::make_unique<TilingInfo>(kSingleCubeTilingCnt)){};
+                      std::make_unique<TilingInfo>(kSingleCubeTilingCnt),
+                      options) {};
 
   TilingComputeFn calculateTilingImpl() override;
 

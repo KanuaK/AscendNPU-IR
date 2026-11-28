@@ -82,11 +82,13 @@ using namespace mlir::hfusion::schedule;
 ///  |----------------------------------------------------------------------|
 class SchedulerBase {
 public:
-  explicit SchedulerBase(func::FuncOp f, FusionKind kind);
+  explicit SchedulerBase(func::FuncOp f, FusionKind kind,
+                         const AutoScheduleOptions &options = {});
 
   explicit SchedulerBase(func::FuncOp f,
                          std::unique_ptr<KernelInfo> &&kernelInfo,
-                         std::unique_ptr<TilingInfo> &&tilingInfo);
+                         std::unique_ptr<TilingInfo> &&tilingInfo,
+                         const AutoScheduleOptions &options = {});
 
   virtual ~SchedulerBase();
 
@@ -94,13 +96,10 @@ public:
   virtual LogicalResult runOnOperation();
 
   /// Apply schedule to outlineFunc
-  static LogicalResult applySchedule(func::FuncOp &funcOp);
+  static LogicalResult applySchedule(func::FuncOp &funcOp,
+                                     const AutoScheduleOptions &options = {});
 
-  /// Get and set auto schedule options.
-  static AutoScheduleOptions getAutoScheduleOptions() { return options_; }
-  static void setAutoScheduleOptions(const AutoScheduleOptions &options) {
-    options_ = options;
-  }
+  const AutoScheduleOptions &getAutoScheduleOptions() const { return options_; }
 
 protected:
   /// Get the auto-schedule builder for HFusion-specific primitives. The
@@ -334,7 +333,7 @@ private:
   /// Underlying fusion kind.
   FusionKind kind_;
   /// Schedule options.
-  static AutoScheduleOptions options_;
+  AutoScheduleOptions options_;
 
   /// Map between kernel function ops and tiling function ops
   std::unique_ptr<IRMapping> kernelTilingMap_;

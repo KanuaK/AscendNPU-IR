@@ -15,10 +15,9 @@ namespace bishengir::abi {
 #define GEN_PASS_DECL
 #include "bishengir/Target/ABI/Passes.h.inc"
 
-/// Pack i64 tiling values into the host/device calling convention. Both the
-/// legacy CLI and the compiler's native pipeline construct these same passes.
-/// Apply packing to the current module. Embedding passes declare the
-/// dependencies of createPackTilingDataPass in their getDependentDialects.
+/// Pack i64 tiling values into matching host and device arguments in this
+/// module. Embedding passes declare the dependencies of
+/// createPackTilingDataPass in their getDependentDialects.
 mlir::LogicalResult packTilingData(mlir::ModuleOp module,
                                    const PackTilingDataOptions &options);
 std::unique_ptr<mlir::Pass>

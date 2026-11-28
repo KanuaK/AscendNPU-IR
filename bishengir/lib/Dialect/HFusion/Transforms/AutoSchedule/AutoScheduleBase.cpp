@@ -210,11 +210,9 @@ func::FuncOp createEmptyHostTilingFunction(func::FuncOp deviceFunc,
 // SchedulerBase
 //===----------------------------------------------------------------------===//
 
-/// Init static data members.
-AutoScheduleOptions SchedulerBase::options_ = AutoScheduleOptions();
-
-SchedulerBase::SchedulerBase(func::FuncOp f, FusionKind kind)
-    : builder_(f.getContext()) {
+SchedulerBase::SchedulerBase(func::FuncOp f, FusionKind kind,
+                             const AutoScheduleOptions &options)
+    : builder_(f.getContext()), options_(options) {
   kernelInfo_ = std::make_unique<KernelInfo>();
   tilingInfo_ = std::make_unique<TilingInfo>();
   originalKernel_ = f;
@@ -225,8 +223,9 @@ SchedulerBase::SchedulerBase(func::FuncOp f, FusionKind kind)
 
 SchedulerBase::SchedulerBase(func::FuncOp f,
                              std::unique_ptr<KernelInfo> &&kernelInfo,
-                             std::unique_ptr<TilingInfo> &&tilingInfo)
-    : builder_(f.getContext()) {
+                             std::unique_ptr<TilingInfo> &&tilingInfo,
+                             const AutoScheduleOptions &options)
+    : builder_(f.getContext()), options_(options) {
   kernelInfo_ = std::move(kernelInfo);
   tilingInfo_ = std::move(tilingInfo);
   originalKernel_ = f;
@@ -588,7 +587,8 @@ LogicalResult SchedulerBase::createAndApplySchedules() {
   return success();
 }
 
-LogicalResult SchedulerBase::applySchedule(func::FuncOp &funcOp) {
+LogicalResult SchedulerBase::applySchedule(func::FuncOp &funcOp,
+                                           const AutoScheduleOptions &options) {
   auto fusionKindAttr =
       funcOp->getAttrOfType<FusionKindAttr>(FusionKindAttr::name);
   if (!fusionKindAttr || !hacc::utils::isDevice(funcOp)) {
@@ -605,13 +605,13 @@ LogicalResult SchedulerBase::applySchedule(func::FuncOp &funcOp) {
   case FusionKind::AnyPB:
   case FusionKind::LastAxisPBR:
   case FusionKind::AnyPBR:
-    scheduler = std::make_unique<AnyPBRScheduler>(funcOp);
+    scheduler = std::make_unique<AnyPBRScheduler>(funcOp, options);
     break;
   case FusionKind::SingleCube:
-    scheduler = std::make_unique<SingleCubeScheduler>(funcOp);
+    scheduler = std::make_unique<SingleCubeScheduler>(funcOp, options);
     break;
   case FusionKind::ShallowCV:
-    scheduler = std::make_unique<ShallowCVScheduler>(funcOp);
+    scheduler = std::make_unique<ShallowCVScheduler>(funcOp, options);
     break;
   case FusionKind::ShallowVV:
     return success();
@@ -1184,7 +1184,7 @@ void AutoSchedulePass::runOnOperation() {
   for (auto &func : funcList) {
     // set options individually for each function
     setOptionsForFunc(options, func);
-    if (succeeded(SchedulerBase::applySchedule(func)))
+    if (succeeded(SchedulerBase::applySchedule(func, options)))
       continue;
 
     func->emitOpError("Failed to create and apply schedule.");
@@ -1213,7 +1213,6 @@ void AutoSchedulePass::setOptionsForFunc(AutoScheduleOptions &options,
   } else {
     options.blockDim = this->blockDim;
   }
-  SchedulerBase::setAutoScheduleOptions(options);
 }
 
 std::unique_ptr<Pass> mlir::hfusion::createHFusionAutoSchedulePass(

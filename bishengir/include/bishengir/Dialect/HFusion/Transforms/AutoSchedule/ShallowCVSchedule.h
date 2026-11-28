@@ -36,8 +36,9 @@ namespace hfusion {
 /// Scheduler for shallow cv kernels.
 class ShallowCVScheduler : public SchedulerBase {
 public:
-  explicit ShallowCVScheduler(func::FuncOp funcOpIn)
-      : SchedulerBase(funcOpIn, FusionKind::ShallowCV){};
+  explicit ShallowCVScheduler(func::FuncOp funcOpIn,
+                              const AutoScheduleOptions &options = {})
+      : SchedulerBase(funcOpIn, FusionKind::ShallowCV, options) {};
 
   LogicalResult runOnOperation() override;
 

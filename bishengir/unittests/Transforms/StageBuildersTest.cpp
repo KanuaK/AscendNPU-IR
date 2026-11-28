@@ -7,10 +7,13 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HFusion/Transforms/AutoSchedule/ShallowCVSchedule.h"
 #include "bishengir/Transforms/Bufferization/Bufferization.h"
 #include "bishengir/Transforms/Device/DataMovement.h"
 #include "bishengir/Transforms/Sync/Synchronization.h"
 #include "bishengir/Transforms/Tensor/KernelTransforms.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/Pass/PassManager.h"
 #include "llvm/Support/raw_ostream.h"
 #include "gtest/gtest.h"
@@ -124,6 +127,24 @@ TEST(Bufferization, VectorFunctionMergeUsesTheSelectedRepresentation) {
       expectInOrder(text, {"hivm-simplify-vf-args", "bufferize-module-op",
                            "hivm-merge-vf"});
   }
+}
+
+TEST(GraphTiling, SchedulersKeepTheirOwnBlockCounts) {
+  mlir::MLIRContext context;
+  context.loadDialect<mlir::func::FuncDialect>();
+  mlir::OpBuilder builder(&context);
+  mlir::OwningOpRef<mlir::ModuleOp> module =
+      mlir::ModuleOp::create(builder.getUnknownLoc());
+  builder.setInsertionPointToStart(module->getBody());
+  auto func = builder.create<mlir::func::FuncOp>(
+      builder.getUnknownLoc(), "kernel", builder.getFunctionType({}, {}));
+  mlir::hfusion::AutoScheduleOptions options;
+  options.blockDim = 40;
+  mlir::hfusion::ShallowCVScheduler first(func, options);
+  options.blockDim = 20;
+  mlir::hfusion::ShallowCVScheduler second(func, options);
+  EXPECT_EQ(first.getAutoScheduleOptions().blockDim, 40u);
+  EXPECT_EQ(second.getAutoScheduleOptions().blockDim, 20u);
 }
 
 TEST(GraphTiling, KernelFormationPassesRespectFusionLimit) {

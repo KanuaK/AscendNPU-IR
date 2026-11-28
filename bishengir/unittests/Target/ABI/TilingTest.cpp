@@ -59,10 +59,13 @@ TEST_F(TilingABI, HostStoresAndDeviceLoadsShareTheSamePackedType) {
   bishengir::abi::PackTilingDataOptions options;
   options.emitGetTilingStructSizeFunction = true;
   pm.addPass(bishengir::abi::createPackTilingDataPass(options));
-  for (int run = 0; run < 2; ++run) {
+  for (int run = 0; run < 3; ++run) {
     auto module = parseSourceString<ModuleOp>(ir, &context);
     ASSERT_TRUE(module);
-    ASSERT_TRUE(succeeded(pm.run(*module)));
+    if (run == 2)
+      ASSERT_TRUE(succeeded(bishengir::abi::packTilingData(*module, options)));
+    else
+      ASSERT_TRUE(succeeded(pm.run(*module)));
     ASSERT_TRUE(succeeded(verify(*module)));
     auto tile = module->lookupSymbol<func::FuncOp>("tile");
     auto kernel = module->lookupSymbol<func::FuncOp>("kernel");

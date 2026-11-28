@@ -53,7 +53,7 @@ LogicalResult ShallowCVScheduler::runOnOperation() {
   // Step 2: Apply Schedule for outlined kernels.
   for (auto funcOp : *outlinedFuncs) {
     LDBG("Scheduling outlined func: " << *funcOp);
-    if (failed(applySchedule(funcOp)))
+    if (failed(applySchedule(funcOp, getAutoScheduleOptions())))
       return failure();
   }
 

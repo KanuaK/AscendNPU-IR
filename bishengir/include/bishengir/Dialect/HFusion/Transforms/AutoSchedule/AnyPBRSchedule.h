@@ -77,11 +77,12 @@ private:
 /// elemwise/broadcast operations.
 class AnyPBRScheduler final : public SchedulerBase {
 public:
-  explicit AnyPBRScheduler(func::FuncOp funcOpIn)
+  explicit AnyPBRScheduler(func::FuncOp funcOpIn,
+                           const AutoScheduleOptions &options = {})
       : SchedulerBase(
             funcOpIn,
             std::make_unique<AnyPBRKernelInfo>(funcOpIn->getContext()),
-            std::make_unique<TilingInfo>()){};
+            std::make_unique<TilingInfo>(), options) {};
 
   /// Implementation of kernel analysis and verification.
   LogicalResult analyzeAndVerifyKernelImpl() override;
