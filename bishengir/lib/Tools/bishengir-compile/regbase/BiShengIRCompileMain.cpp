@@ -670,6 +670,10 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     return failure();
   }
 
+  bool autoPromotedToV2 = false;
+  const bool needsHFusionVFGrouping =
+      config.getEnableVFStackLimit() ||
+      config.getVfFusionMode() != mlir::analysis::FusionMode::MaxParallel;
   if (config.getUsePipelineVersion() == 0) {
     auto arch = hacc::getArchitecture(config.getTarget());
     bool useV2 =
@@ -682,10 +686,28 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
         config.getEnableHfusionCompile() && config.getEnableHIVMCompile() &&
         !config.getPureSimt() && !config.getEnableSimdSimtMixCompile() &&
         !config.getCompileHost() && !config.getDisableHfusionVectorize() &&
-        !config.getEnableMixedCV() && !config.getUsePipelinev2())
-      useV2 = compiler::canImportStandardKernel(mod);
+        !config.getEnableMixedCV() && !config.getUsePipelinev2() &&
+        !needsHFusionVFGrouping && config.getEnableVFFusion() &&
+        config.getEnableAutoVectorizeV2()) {
+      autoPromotedToV2 = compiler::canImportStandardKernel(mod);
+      useV2 = autoPromotedToV2;
+    }
     config.setUsePipelineVersion(useV2 ? 2 : 1);
   }
+  if (config.getUsePipelineVersion() == 2 && needsHFusionVFGrouping)
+    return mod.emitError("VF stack limiting and non-default VF fusion modes "
+                         "require RegBase pipeline version 1");
+
+  // Only the pipeline selected automatically on a V1 target may fall back
+  // to V1. Its grouping and tiling knobs must affect the next attempt.
+  auto selectHFusionFallback = [&]() {
+    if (config.getUsePipelineVersion() == 1)
+      return true;
+    if (!autoPromotedToV2)
+      return false;
+    config.setUsePipelineVersion(1);
+    return true;
+  };
 
   if (regbase::isSpecialCaseCloseNewTreeReduce(mod)) {
     LDBG("Matched a known new-TreeReduce regression signature; disabling "
@@ -816,7 +838,7 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     // The limit being in force already covers having retried once, since the
     // retry is what turns it on and nothing turns it back off.
     if (!config.getEnableVFStackOverflowRetry() ||
-        config.getEnableVFStackLimit())
+        config.getEnableVFStackLimit() || !selectHFusionFallback())
       return false;
     vfStackLimitRetried = true;
     config.setEnableVFStackLimit(true);
@@ -875,7 +897,8 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     }
     if (!success) {
       if (hasVectorizationPipelineFailure &&
-          config.getEnableOptimizeScalarTransfers()) {
+          config.getEnableOptimizeScalarTransfers() &&
+          selectHFusionFallback()) {
         config.setEnableOptimizeScalarTransfers(false);
         tryTimes += 1;
 
@@ -897,7 +920,8 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
           (vfStackLimitRetried ||
            config.getVfFusionMode() ==
                mlir::analysis::FusionMode::MaxParallel)) {
-        if (!vfStackLimitRetried && i + 1 == tryTimes)
+        if ((!vfStackLimitRetried && i + 1 == tryTimes) ||
+            !selectHFusionFallback())
           break;
         ubOverflowFallbackApplied = true;
         if (vfStackLimitRetried) {
@@ -957,7 +981,9 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
       continue;
     }
 
-    // increase max buffers by 2 in HFusion auto schedule
+    // This tuning option is consumed only by V1's HFusion scheduler.
+    if (config.getUsePipelineVersion() != 1)
+      break;
     config.increaseHfusionMaxBufferCountTuning(2);
   }
 

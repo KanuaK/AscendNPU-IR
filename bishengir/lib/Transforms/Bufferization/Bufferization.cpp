@@ -21,6 +21,7 @@
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/Scope/Transforms/Passes.h"
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
+#include "bishengir/Transforms/Vector/VectorFunction.h"
 
 #include "mlir/Dialect/Bufferization/Transforms/OneShotAnalysis.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
@@ -104,4 +105,18 @@ void bishengir::bufferization::addDeviceBufferization(OpPassManager &pm,
     pm.addPass(scope::createOutlineScopePass(
         OutlineScopeOptions{/*outlineMarkedScopesOnly*/ true}));
   }
+}
+
+void bishengir::bufferization::addRegBaseBufferization(OpPassManager &pm,
+                                                       int vfMergeLevel) {
+  constexpr auto scope = bishengir::vector::SymbolScope::ClosedDeviceModule;
+  if (vfMergeLevel == 1)
+    pm.addPass(bishengir::vector::createMergeVectorFunctionsPass(
+        {1, 4, nullptr, scope}));
+  pm.addPass(
+      bishengir::vector::createSimplifyVectorFunctionArgumentsPass(scope));
+  addDeviceBufferization(pm, /*registerBased=*/true);
+  if (vfMergeLevel == 2)
+    pm.addPass(bishengir::vector::createMergeVectorFunctionsPass(
+        {2, 4, nullptr, scope}));
 }

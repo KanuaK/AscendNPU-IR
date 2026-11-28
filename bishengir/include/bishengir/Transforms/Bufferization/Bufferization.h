@@ -19,6 +19,11 @@ namespace bishengir::bufferization {
 /// copy insertion, VF boundary handling and one-shot bufferization. Preserve
 /// explicit memory spaces and all loop-carried aliases.
 void addDeviceBufferization(mlir::OpPassManager &pm, bool registerBased);
+
+/// Register-based targets may merge tensor VFs before simplifying arguments
+/// (level 1), or merge bufferized VFs after memory effects are known (level 2).
+/// Level 0 keeps the functions separate.
+void addRegBaseBufferization(mlir::OpPassManager &pm, int vfMergeLevel);
 } // namespace bishengir::bufferization
 
 #endif // BISHENGIR_TRANSFORMS_BUFFERIZATION_BUFFERIZATION_H

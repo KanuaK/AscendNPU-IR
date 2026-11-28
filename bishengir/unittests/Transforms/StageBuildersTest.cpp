@@ -110,6 +110,22 @@ TEST(Bufferization, LoopCopiesPrecedeVectorFunctionInlining) {
   }
 }
 
+TEST(Bufferization, VectorFunctionMergeUsesTheSelectedRepresentation) {
+  for (int level : {0, 1, 2}) {
+    OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
+    bishengir::bufferization::addRegBaseBufferization(pm, level);
+    auto text = pipeline(pm);
+    if (level == 0)
+      EXPECT_EQ(text.find("hivm-merge-vf"), std::string::npos);
+    else if (level == 1)
+      expectInOrder(text, {"hivm-merge-vf", "hivm-simplify-vf-args",
+                           "bufferize-module-op"});
+    else
+      expectInOrder(text, {"hivm-simplify-vf-args", "bufferize-module-op",
+                           "hivm-merge-vf"});
+  }
+}
+
 TEST(GraphTiling, KernelFormationPassesRespectFusionLimit) {
   OpPassManager formation("builtin.module", OpPassManager::Nesting::Implicit);
   bishengir::tensor::addKernelFormation(formation, {3, true});

@@ -17,7 +17,6 @@
 
 #include "bishengir/Dialect/HIVM/Pipelines/HIVMBufferizationPipeline.h"
 #include "bishengir/Transforms/Bufferization/Bufferization.h"
-#include "bishengir/Transforms/Vector/VectorFunction.h"
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
@@ -48,19 +47,12 @@ void bufferizationPipeline(OpPassManager &pm,
                  : hivmPipelineOptions.enableUbufSaving) {
     pm.nest<func::FuncOp>().addPass(createSinkOpToConsumerInLoopPass());
   }
-  if (isRegBased) {
-    if (hivmPipelineOptions.enableVfMergeLevel == 1) {
-      pm.addPass(bishengir::vector::createMergeVectorFunctionsPass(
-          {1, 4, nullptr, bishengir::vector::SymbolScope::ClosedDeviceModule}));
-    }
-    pm.addPass(bishengir::vector::createSimplifyVectorFunctionArgumentsPass(
-        bishengir::vector::SymbolScope::ClosedDeviceModule));
-  }
-  bishengir::bufferization::addDeviceBufferization(pm, isRegBased);
-  if (isRegBased && hivmPipelineOptions.enableVfMergeLevel == 2) {
-    pm.addPass(bishengir::vector::createMergeVectorFunctionsPass(
-        {2, 4, nullptr, bishengir::vector::SymbolScope::ClosedDeviceModule}));
-  }
+  if (isRegBased)
+    bishengir::bufferization::addRegBaseBufferization(
+        pm, hivmPipelineOptions.enableVfMergeLevel);
+  else
+    bishengir::bufferization::addDeviceBufferization(pm,
+                                                     /*registerBased=*/false);
   canonicalizationHIVMPipeline(pm);
   pm.addPass(bufferization::createDropEquivalentBufferResultsPass());
   pm.addPass(createConvertToHIVMOpPass());

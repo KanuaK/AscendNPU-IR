@@ -35,6 +35,12 @@ struct V2PipelineOptions : public mlir::PassPipelineOptions<V2PipelineOptions> {
                                           llvm::cl::desc("Run create-preload"),
                                           llvm::cl::init(false)};
 
+  PassOptions::Option<int> vfMergeLevel{
+      *this, "enable-vf-merge-level",
+      llvm::cl::desc(
+          "Merge vector functions before (1) or after (2) bufferization"),
+      llvm::cl::init(0)};
+
   PassOptions::Option<bool> enableMultiBuffer{
       *this, "enable-multi-buffer",
       llvm::cl::desc("Mark/enable multi-buffering on the unsplit MIX"),

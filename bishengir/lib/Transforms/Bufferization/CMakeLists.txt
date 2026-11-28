@@ -5,6 +5,7 @@ add_bishengir_library(BiShengIRDeviceBufferization
   BiShengIRBufferizationTransforms
   BiShengIRHIVMTransforms
   BiShengIRScopeTransforms
+  BiShengIRVectorFunction
   BiShengIRTensorTransforms
   MLIRBufferizationTransforms
   MLIRFuncDialect

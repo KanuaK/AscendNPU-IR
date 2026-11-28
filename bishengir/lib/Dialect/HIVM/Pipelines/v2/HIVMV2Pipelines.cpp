@@ -16,7 +16,6 @@
 #include "bishengir/Transforms/Bufferization/Bufferization.h"
 #include "bishengir/Transforms/Device/DataMovement.h"
 #include "bishengir/Transforms/Sync/Synchronization.h"
-#include "bishengir/Transforms/Vector/VectorFunction.h"
 
 #include "bishengir/Conversion/LowerMemRefExt/LowerMemRefExt.h"
 #include "bishengir/Conversion/TensorViewToHIVM/TensorViewToHIVM.h"
@@ -99,11 +98,7 @@ void buildV2TensorPhase(OpPassManager &pm, const V2PipelineOptions &options) {
 /// The tensor -> memref anchor.
 void buildV2BufferizationPhase(OpPassManager &pm,
                                const V2PipelineOptions &options) {
-  pm.addPass(bishengir::vector::createSimplifyVectorFunctionArgumentsPass(
-      bishengir::vector::SymbolScope::ClosedDeviceModule));
-
-  // The v2 pipeline only supports reg-based targets.
-  bishengir::bufferization::addDeviceBufferization(pm, /*registerBased=*/true);
+  bishengir::bufferization::addRegBaseBufferization(pm, options.vfMergeLevel);
   pm.addPass(createTensorViewToHIVMConversionPass());
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createConvertToHIVMOpPass());
