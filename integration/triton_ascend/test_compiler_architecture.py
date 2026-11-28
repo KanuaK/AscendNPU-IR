@@ -94,7 +94,10 @@ def fp8_splat_kernel(x, out, dtype: tl.constexpr, block: tl.constexpr):
     row = tl.program_id(0)
     offsets = row * block + tl.arange(0, block)
     value = tl.load(x + row)
-    bits = value.to(dtype).to(tl.uint8, bitcast=True)
+    # Triton represents FP8 conversion on a ranked tile. All lanes still
+    # depend on the same scalar load, as in the device compiler regression.
+    tile = tl.broadcast_to(value, (block,))
+    bits = tile.to(dtype).to(tl.uint8, bitcast=True)
     tl.store(out + offsets, bits)
 
 
