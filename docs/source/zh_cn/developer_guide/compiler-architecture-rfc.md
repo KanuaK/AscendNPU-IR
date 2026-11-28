@@ -1,6 +1,6 @@
 # AscendNPU-IR 的编译需求与重构设计
 
-讨论稿 · 2026-11-28。需求和用例取自 GitCode master `9cadf481`。实现分支已同步到 `4e3f6b9f`，包含嵌套作用域的布局传播和标量搬运修复。第 4.4 节列出已接入的转换和验证结果。[调研版本][revision] · [同步版本][upstream-sync] · [GitHub 重构分支][fork]
+讨论稿 · 2026-11-28。需求和用例取自 GitCode master `9cadf481`。实现分支已同步到 `7f3319dbf`，纳入动态缓冲区对齐、A5 带步长的向量写入和 VF 调试屏障修复。第 4.4 节列出已接入的转换和验证结果。[调研版本][revision] · [同步版本][upstream-sync] · [GitHub 重构分支][fork]
 
 ## 1. 重构的背景与动机
 
@@ -186,7 +186,7 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 | 数据通路、分核与向量函数（F05–F07、P03–P05、P07） | 设备阶段分别组织跨核搬运、布局转换、AIC/AIV 拆分和 VF 形成。VF 合并会检查符号可见性。`VFMergePhase` 明确选择在张量 IR 上合并、在缓冲化后合并或关闭合并。单测检查选定位置至多插入一次合并。给定同一个手写 VF，可以独立运行向量化，再检查循环、向量读写和掩码。[阶段接口](../../../../bishengir/include/bishengir/Transforms/Bufferization/Bufferization.h) · [阶段顺序单测](../../../../bishengir/unittests/Transforms/StageBuildersTest.cpp) · [设备阶段](../../../../bishengir/lib/Transforms/Device) · [VF 合并](../../../../bishengir/lib/Transforms/Vector/MergeVectorFunctions.cpp) · [向量化单测](../../../../bishengir/unittests/Dialect/HIVM/VectorizeLinalgTest.cpp) |
 | 规约和 Cube 累加（P06、P09） | 继续使用已有的树形规约与 L0C 累加优化。前者按实际规约轴拆分，后者在允许的两段矩阵乘之间保留片上累加值。[规约轴用例][tree-reduce] · [L0C 搬出用例][cube-acc] |
 | SIMT（F08、P12） | 混合调用中的线程级子模块保留 Triton lowering。共享内存 swizzle 已有独立的布局选择接口和 bank 冲突模型，继续使用现有实现。[线程级流水线](../../../../bishengir/lib/Dialect/Triton/Pipelines/TritonPipelines.cpp) · [swizzle 单测](../../../../bishengir/unittests/Conversion/TritonAscendGPUToLLVM/SharedMemorySwizzleTest.cpp) |
-| 缓冲化与存储（F09–F10、P08） | 分配器按实际 stride、偏移和对齐计算片上或 workspace 占用。分支与循环的各个来源均参与别名分析。若本轮临时写入在上轮结果的末次读取之前，循环携带当前槽和备用槽，在回边交换两个地址。[存储单测](../../../../bishengir/unittests/Transforms/Memory/StoragePlanTest.cpp) · [跨迭代回归](../../../../bishengir/test/Dialect/HIVM/plan-memory-conditional-aliases.mlir) |
+| 缓冲化与存储（F09–F10、P08） | 分配器按物理行距、偏移和对齐计算片上或 workspace 占用。例如，某一维的长度上界从 4 对齐到 8 后，原来 512 B 的容量上界也要更新到 1024 B。分支与循环的各个来源均参与别名分析。若本轮临时写入在上轮结果的末次读取之前，循环携带当前槽和备用槽，在回边交换两个地址。[存储单测](../../../../bishengir/unittests/Transforms/Memory/StoragePlanTest.cpp) · [跨迭代回归](../../../../bishengir/test/Dialect/HIVM/plan-memory-conditional-aliases.mlir) · [动态对齐上界用例](../../../../bishengir/test/Dialect/HIVM/enable-stride-align-buffer-size.mlir) |
 | 流水与同步（F11–F12、P10–P11） | 调度器处理执行资源和跨迭代依赖。核内同步查询切片是否相交。跨核同步可直接读取 `hivm.sync_at_compute_users`，旧输入的 `SHALLOW_CV` 在映射时转为该约定。[调度单测](../../../../bishengir/unittests/Transforms/Schedule/SmsSchedulerTest.cpp) · [同步约束用例](../../../../bishengir/test/Dialect/HIVM/block-sync-contract-errors.mlir) |
 | 启动约定与设备对象（F13–F14） | Host 回调和设备取址共用 workspace 字节数和偏移。以 `Ascend910B4` 为例，启用 FFTS 时，启动器在锁、workspace 和用户参数之前传入一个 8 字节的基址，设备入口按同一顺序解码。图调度和独立 pass 调用同一个 tiling 参数打包函数，图调度从这个 pass 获取所需方言和外部模型。Host 的 tiling 大小回调返回 64 位的 `i64` 项数，workspace 回调则返回字节数。设备链接成功后才发布目标文件。[参数打包单测](../../../../bishengir/unittests/Target/ABI/TilingTest.cpp) · [入口参数单测](../../../../bishengir/unittests/Compiler/InputPipelineTest.cpp) · [workspace 单测](../../../../bishengir/unittests/Target/ABI/WorkspaceTest.cpp) · [链接器单测](../../../../bishengir/unittests/Target/CodeGen/DeviceLinkerTest.cpp) |
 | 自定义算子与通信（F15） | `Extensions/Custom` 解析原地绑定的输出编号和可选字节视图。HIVM verifier、内存效果分析和缓冲化共用该约定。`Extensions/Distributed` 分别识别需要沿用生产者核类型的通知、沿用输入布局的指针和 token，以及设备链接阶段遇到的 SHMEM 符号。[绑定单测](../../../../bishengir/unittests/Extensions/OperandBindingsTest.cpp) · [符号单测](../../../../bishengir/unittests/Extensions/ShmemTest.cpp) |
@@ -198,19 +198,21 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 
 **设备验收。** Triton-Ascend 用例核对实际选中的候选编译器，使用独立缓存，并将 NPU 输出与 CPU 参考比较。用例包括带尾块的加法、行求和、softmax、两种 argmax、矩阵乘，以及按运行时行数迭代的 kernel。加法要求前 4099 个元素全部写回，同时检查最后一个 tile 的 253 个无效位置保留哨兵。argmax 分别检查并列负值取左侧索引，以及全 NaN 输入返回有效索引。循环用例分别传入一行和五行，检查零次和多次迭代时对上一行数据的处理。950 另测 E4M3FN 和 E5M2 两种 FP8 格式。用例写回原始字节，检查正负数、零和舍入边界，例如同一个 `1.5` 分别应写成 `0x3c` 和 `0x3e`。[Triton 设备用例](../../../../integration/triton_ascend/test_compiler_architecture.py)
 
-下表记录远端验证。每台服务器都构建 `bishengir-compile`、`bishengir-opt` 和 `hivmc`，由 Triton 核对本次实际使用的编译器路径。GTest 一栏覆盖构建中全部 38 个模块测试程序。两台机器使用同一实现提交 `2679e3058fc3`，归档 SHA256 为 `6804a64ef93250832ec33b91f6071bec4ebff2347096e466b6894d3e23440a04`。本轮重新构建编译工具，并用独立缓存执行全部设备用例。[受测实现](https://github.com/KanuaK/AscendNPU-IR/commit/2679e3058fc3538dceb5835714e850f7702c992a) · [Triton FP8 用例](https://github.com/KanuaK/AscendNPU-IR/commit/39b2913743aa56b374cd19f6952a1ef00776f465)
+两台服务器验证同一发布源码 `f901e7bf062f`，归档 SHA256 为 `a6c65714c24452f17847ce17063eda4b0a5a37bf528c091e19537e23d69f6422`。验证覆盖 `bishengir-compile`、`bishengir-opt` 和 `hivmc`、全部 38 个模块测试程序及完整 BiShengIR lit。实卡用例使用独立 Triton 缓存，记录 Triton 实际调用的编译器。A2 在同步提交上完成构建，逐一核对两份归档的 6193 个成员后，以发布源码运行实卡用例。[受测实现](https://github.com/KanuaK/AscendNPU-IR/commit/f901e7bf062f5c860b3a1b489b1d3b3034a3dd9d)
 
 | 环境 | 模块单测 | BiShengIR lit | Triton 实卡 |
 | --- | --- | --- | --- |
-| A2 · Ascend910B4 · CANN 9.0 | 539/539 通过 | 全部 1753 项，1533 通过、196 项环境不支持、2 项预期失败、22 项失败 | 7 项通用用例通过，2 项寄存器架构 FP8 用例跳过 |
-| 950 · Ascend950PR_9579 · CANN 9.1 运行时，使用 9.2 weekly 模板和反汇编器 | 539/539 通过 | 全部 1753 项，1612 通过、139 项环境不支持、2 项预期失败、0 项失败 | 9/9 通过，含 7 项通用用例和 2 项 FP8 原始字节核对 |
+| A2 · Ascend910B4 · CANN 9.0 | 539/539 通过 | 全部 1756 项，1536 通过、196 项环境不支持、2 项预期失败、22 项失败 | 7 项通用用例通过，2 项寄存器架构 FP8 用例跳过 |
+| 950 · Ascend950PR_9579 · CANN 9.1 运行时，使用 9.2 weekly 编译工具、模板和反汇编器 | 539/539 通过 | 全部 1756 项，1615 通过、139 项环境不支持、2 项预期失败、0 项失败 | 9/9 通过，含 7 项通用用例和 2 项 FP8 原始字节核对 |
 
-A2 的 22 项失败在同机运行 GitCode 基线时逐项复现。其中 21 项调用 950 编译器时传入了 CANN 9.0 不支持的 `--cce-disable-asc-reserved-ubuf`，另 1 项为 `compact-slice-2d.mlir` 的反汇编检查。该用例编译 950 的 C310 指令。A2 上候选和调研基线生成的对象逐字节相同。950 默认的 CANN 9.1 反汇编器使同一条 FileCheck 失败。换用与目标匹配的 CANN 9.2 objdump，同一对象解出预期的 DMA 指令，完整 lit 的其余结果一致。[C310 用例](../../../../bishengir/test/bishengir-compile/hivm/compact-slice-2d.mlir)
+本次 GitCode 同步新增的三项回归在两台服务器上均通过，分别覆盖空掩码不写内存、带步长的向量写入、动态对齐后的缓冲区上界。[空掩码](../../../../bishengir/test/Conversion/VectorToHIVMAVE/continuous-onept-mask.mlir) · [带步长的写入](../../../../bishengir/test/Conversion/VectorToHIVMAVE/strided-transfer-write-a5-word.mlir) · [对齐后的上界](../../../../bishengir/test/Dialect/HIVM/enable-stride-align-buffer-size.mlir)
+
+A2 的 22 项失败在同机运行 GitCode 调研基线 `9cadf481` 时逐项复现。其中 21 项调用 950 编译器时传入了 CANN 9.0 不支持的 `--cce-disable-asc-reserved-ubuf`，另 1 项为 `compact-slice-2d.mlir` 的反汇编检查。该用例编译 950 的 C310 指令。A2 上候选和调研基线生成的对象逐字节相同。950 默认的 CANN 9.1 反汇编器使同一条 FileCheck 失败。换用与目标匹配的 CANN 9.2 objdump，同一对象解出预期的 DMA 指令，完整 lit 的其余结果一致。[C310 用例](../../../../bishengir/test/bishengir-compile/hivm/compact-slice-2d.mlir)
 
 A2 CANN 9.0 设备头缺少上游打印模板使用的 `CCE_PRINT_CC`，该环境实际沿用已校验的 C220 设备模板，并构建本轮 Host bitcode。两套嵌入式入口也分别实际生成了设备对象，并把结果 LLVM IR 交还给调用者。本轮设备用例核对数值与访存边界。优化收益需按第 4.3 节的口径计时。[嵌入式入口用例](../../../../bishengir/test/bishengir-compile/hivm/compile-pass-result.mlir)
 
 [revision]: https://gitcode.com/Ascend/AscendNPU-IR/commit/9cadf4810d8f569512eccd46015ab2793e3e8c1d
-[upstream-sync]: https://gitcode.com/Ascend/AscendNPU-IR/commit/4e3f6b9f7623649804b84ccc9a502379fb982644
+[upstream-sync]: https://gitcode.com/Ascend/AscendNPU-IR/commit/7f3319dbf6c20708188f5e69746fc9beabecf760
 [fork]: https://github.com/KanuaK/AscendNPU-IR/tree/refactor/compiler-architecture
 [inputs]: https://gitcode.com/Ascend/AscendNPU-IR/blob/9cadf4810d8f569512eccd46015ab2793e3e8c1d/docs/source/zh_cn/developer_guide/conversion/interface_api.md
 [ta-add]: https://gitcode.com/Ascend/AscendNPU-IR/blob/9cadf4810d8f569512eccd46015ab2793e3e8c1d/bishengir/test/bishengir-compile/triton/compile-triton-add.mlir#L7
