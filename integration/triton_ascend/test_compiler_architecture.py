@@ -91,9 +91,14 @@ def dot_kernel(x, y, out, n: tl.constexpr, block: tl.constexpr):
 
 def test_masked_add():
     x, y = torch.randn(4099), torch.randn(4099)
-    out = torch.empty_like(x, device="npu")
-    add_kernel[(triton.cdiv(x.numel(), 256),)](x.npu(), y.npu(), out, x.numel(), 256)
-    torch.testing.assert_close(out.cpu(), x + y)
+    block = 256
+    programs = triton.cdiv(x.numel(), block)
+    sentinel = 12345.25
+    out = torch.full((programs * block,), sentinel, dtype=x.dtype, device="npu")
+    add_kernel[(programs,)](x.npu(), y.npu(), out, x.numel(), block)
+    actual = out.cpu()
+    torch.testing.assert_close(actual[:x.numel()], x + y)
+    assert torch.all(actual[x.numel():] == sentinel)
 
 
 def test_row_sum():
