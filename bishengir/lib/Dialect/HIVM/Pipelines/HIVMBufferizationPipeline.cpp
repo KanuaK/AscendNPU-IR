@@ -49,7 +49,8 @@ void bufferizationPipeline(OpPassManager &pm,
   }
   if (isRegBased)
     bishengir::bufferization::addRegBaseBufferization(
-        pm, hivmPipelineOptions.enableVfMergeLevel);
+        pm, bishengir::bufferization::getVFMergePhase(
+                hivmPipelineOptions.enableVfMergeLevel));
   else
     bishengir::bufferization::addDeviceBufferization(pm,
                                                      /*registerBased=*/false);

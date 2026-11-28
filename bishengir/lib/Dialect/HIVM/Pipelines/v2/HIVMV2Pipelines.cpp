@@ -98,7 +98,8 @@ void buildV2TensorPhase(OpPassManager &pm, const V2PipelineOptions &options) {
 /// The tensor -> memref anchor.
 void buildV2BufferizationPhase(OpPassManager &pm,
                                const V2PipelineOptions &options) {
-  bishengir::bufferization::addRegBaseBufferization(pm, options.vfMergeLevel);
+  bishengir::bufferization::addRegBaseBufferization(
+      pm, bishengir::bufferization::getVFMergePhase(options.vfMergeLevel));
   pm.addPass(createTensorViewToHIVMConversionPass());
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createConvertToHIVMOpPass());

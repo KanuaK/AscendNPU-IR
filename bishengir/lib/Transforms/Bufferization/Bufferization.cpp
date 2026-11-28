@@ -107,16 +107,28 @@ void bishengir::bufferization::addDeviceBufferization(OpPassManager &pm,
   }
 }
 
+bishengir::bufferization::VFMergePhase
+bishengir::bufferization::getVFMergePhase(int option) {
+  switch (option) {
+  case 1:
+    return VFMergePhase::BeforeBufferization;
+  case 2:
+    return VFMergePhase::AfterBufferization;
+  default:
+    return VFMergePhase::Disabled;
+  }
+}
+
 void bishengir::bufferization::addRegBaseBufferization(OpPassManager &pm,
-                                                       int vfMergeLevel) {
+                                                       VFMergePhase phase) {
   constexpr auto scope = bishengir::vector::SymbolScope::ClosedDeviceModule;
-  if (vfMergeLevel == 1)
+  if (phase == VFMergePhase::BeforeBufferization)
     pm.addPass(bishengir::vector::createMergeVectorFunctionsPass(
         {1, 4, nullptr, scope}));
   pm.addPass(
       bishengir::vector::createSimplifyVectorFunctionArgumentsPass(scope));
   addDeviceBufferization(pm, /*registerBased=*/true);
-  if (vfMergeLevel == 2)
+  if (phase == VFMergePhase::AfterBufferization)
     pm.addPass(bishengir::vector::createMergeVectorFunctionsPass(
         {2, 4, nullptr, scope}));
 }

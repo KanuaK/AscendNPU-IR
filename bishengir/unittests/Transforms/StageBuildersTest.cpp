@@ -114,13 +114,22 @@ TEST(Bufferization, LoopCopiesPrecedeVectorFunctionInlining) {
 }
 
 TEST(Bufferization, VectorFunctionMergeUsesTheSelectedRepresentation) {
-  for (int level : {0, 1, 2}) {
+  using bishengir::bufferization::getVFMergePhase;
+  using bishengir::bufferization::VFMergePhase;
+  EXPECT_EQ(getVFMergePhase(0), VFMergePhase::Disabled);
+  EXPECT_EQ(getVFMergePhase(-1), VFMergePhase::Disabled);
+  EXPECT_EQ(getVFMergePhase(3), VFMergePhase::Disabled);
+  EXPECT_EQ(getVFMergePhase(1), VFMergePhase::BeforeBufferization);
+  EXPECT_EQ(getVFMergePhase(2), VFMergePhase::AfterBufferization);
+  for (auto phase : {VFMergePhase::Disabled, VFMergePhase::BeforeBufferization,
+                     VFMergePhase::AfterBufferization}) {
     OpPassManager pm("builtin.module", OpPassManager::Nesting::Implicit);
-    bishengir::bufferization::addRegBaseBufferization(pm, level);
+    bishengir::bufferization::addRegBaseBufferization(pm, phase);
     auto text = pipeline(pm);
-    if (level == 0)
+    EXPECT_EQ(text.find("hivm-merge-vf"), text.rfind("hivm-merge-vf"));
+    if (phase == VFMergePhase::Disabled)
       EXPECT_EQ(text.find("hivm-merge-vf"), std::string::npos);
-    else if (level == 1)
+    else if (phase == VFMergePhase::BeforeBufferization)
       expectInOrder(text, {"hivm-merge-vf", "hivm-simplify-vf-args",
                            "bufferize-module-op"});
     else
