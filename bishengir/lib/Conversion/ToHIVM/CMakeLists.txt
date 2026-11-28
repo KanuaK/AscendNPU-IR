@@ -1,6 +1,7 @@
 add_bishengir_conversion_library(BiShengIRToHIVM
   DeviceMapping.cpp
   DeviceConversion.cpp
+  FP8Cast.cpp
   Matmul.cpp
   Reduction.cpp
   Utils.cpp

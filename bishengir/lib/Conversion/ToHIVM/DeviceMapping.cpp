@@ -378,6 +378,8 @@ void bishengir::populateLinalgToHIVM(RewritePatternSet &patterns,
       .add<LowerLinalgGeneric, LinalgFillOpToHIVMBrcOp, LinalgBrcOpToHIVMBrcOp,
            LinalgToHIVMCopyOp, LinalgToHIVMTransposeOp>(context);
 
+  if (options.registerBased)
+    to_hivm::populateFP8CastPatterns(patterns, target);
   to_hivm::populateLinalgReductionPatterns(patterns, options);
   to_hivm::populateLinalgMatmulPatterns(patterns, options);
 }

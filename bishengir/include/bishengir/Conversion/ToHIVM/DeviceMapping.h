@@ -74,6 +74,11 @@ createMapToDevicePass(DeviceConversionOptions options);
 } // namespace bishengir
 
 namespace bishengir::to_hivm {
+/// Register device FP8 casts on register-based targets. Uniform values still
+/// require a vector conversion on these targets.
+void populateFP8CastPatterns(mlir::RewritePatternSet &patterns,
+                             mlir::ConversionTarget &target);
+
 /// Independently register these operation families for partial conversions.
 void populateLinalgReductionPatterns(mlir::RewritePatternSet &patterns,
                                      DeviceMappingOptions options);

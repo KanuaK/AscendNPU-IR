@@ -507,6 +507,78 @@ TEST(ToHIVMStandaloneDeviceMappingTest,
   EXPECT_EQ(reads, 1u);
 }
 
+TEST(ToHIVMStandaloneDeviceMappingTest, FP8ConversionsStayInVectorCompute) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+  auto module = parseModule(ctx, R"mlir(
+    #id = affine_map<(i) -> (i)>
+    module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+      func.func @cast(%s: f32, %x: tensor<?xbf16>, %dest: tensor<?xf8E5M2>,
+                      %y: tensor<?xf8E4M3FN>) -> (f8E4M3FN, tensor<?xf8E5M2>, tensor<?xf16>, f16) {
+        %a = arith.truncf %s to_nearest_even : f32 to f8E4M3FN
+        %b = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel"]}
+            ins(%x : tensor<?xbf16>) outs(%dest : tensor<?xf8E5M2>) {
+          ^bb0(%v: bf16, %unused: f8E5M2):
+            %r = arith.truncf %v : bf16 to f8E5M2
+            linalg.yield %r : f8E5M2
+        } -> tensor<?xf8E5M2>
+        %c = arith.extf %y : tensor<?xf8E4M3FN> to tensor<?xf16>
+        %d = arith.truncf %s : f32 to f16
+        return %a, %b, %c, %d : f8E4M3FN, tensor<?xf8E5M2>, tensor<?xf16>, f16
+      }
+      func.func @host(%v: f32) -> f8E5M2 attributes {hacc.function_kind = #hacc.function_kind<HOST>} {
+        %r = arith.truncf %v : f32 to f8E5M2
+        return %r : f8E5M2
+      }
+    })mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(succeeded(
+      runStandaloneMapping(*module, {bishengir::MatmulMapping::CoreOp, true})));
+  ASSERT_TRUE(succeeded(verify(*module)));
+  EXPECT_EQ(countOps<hivm::VCastOp>(*module), 5u);
+  EXPECT_EQ(countOps<scf::ForOp>(*module), 0u);
+  EXPECT_EQ(countOps<arith::TruncFOp>(*module), 2u);
+  auto function = module->lookupSymbol<func::FuncOp>("cast");
+  auto ret = cast<func::ReturnOp>(function.front().getTerminator());
+  auto scalar = ret.getOperand(0).getDefiningOp<tensor::ExtractOp>();
+  ASSERT_TRUE(scalar);
+  EXPECT_TRUE(scalar.getTensor().getDefiningOp<hivm::VCastOp>());
+  for (unsigned index : {1u, 2u}) {
+    auto outer = ret.getOperand(index).getDefiningOp<hivm::VCastOp>();
+    ASSERT_TRUE(outer);
+    EXPECT_EQ(outer.getRoundMode(), hivm::RoundMode::RINT);
+    auto bridge = outer->getOperand(0).getDefiningOp<hivm::VCastOp>();
+    ASSERT_TRUE(bridge);
+    EXPECT_TRUE(cast<RankedTensorType>(bridge->getResult(0).getType())
+                    .getElementType()
+                    .isF32());
+  }
+}
+
+TEST(ToHIVMStandaloneDeviceMappingTest, FP8RejectsUnsupportedRounding) {
+  DialectRegistry registry;
+  registerStandaloneDialects(registry);
+  MLIRContext ctx(registry);
+  ctx.loadAllAvailableDialects();
+  auto module = parseModule(ctx, R"mlir(
+    func.func @non_rne(%a: f32) -> f8E4M3FN {
+      %r = arith.truncf %a toward_zero : f32 to f8E4M3FN
+      return %r : f8E4M3FN
+    })mlir");
+  ASSERT_TRUE(module);
+  bool diagnosed = false;
+  ScopedDiagnosticHandler handler(&ctx, [&](Diagnostic &diag) {
+    diagnosed |=
+        diag.str().find("requires round-to-nearest-even") != std::string::npos;
+    return success();
+  });
+  EXPECT_TRUE(failed(
+      runStandaloneMapping(*module, {bishengir::MatmulMapping::CoreOp, true})));
+  EXPECT_TRUE(diagnosed);
+}
+
 TEST(ToHIVMStandaloneDeviceMappingTest, ForeignNumericAttrRejectedStandalone) {
   DialectRegistry registry;
   registerStandaloneDialects(registry);

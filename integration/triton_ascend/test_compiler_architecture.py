@@ -89,6 +89,31 @@ def dot_kernel(x, y, out, n: tl.constexpr, block: tl.constexpr):
     tl.store(out + row[:, None] * n + col[None, :], acc)
 
 
+@triton.jit
+def fp8_splat_kernel(x, out, dtype: tl.constexpr, block: tl.constexpr):
+    row = tl.program_id(0)
+    offsets = row * block + tl.arange(0, block)
+    value = tl.load(x + row)
+    bits = value.to(dtype).to(tl.uint8, bitcast=True)
+    tl.store(out + offsets, bits)
+
+
+@pytest.mark.parametrize(("dtype", "expected"), [
+    (tl.float8e4nv, [0x3C, 0xBC, 0x40, 0xC0, 0x00, 0x38]),
+    (tl.float8e5, [0x3E, 0xBE, 0x40, 0xC0, 0x00, 0x3C]),
+], ids=["e4m3fn", "e5m2"])
+def test_fp8_scalar_splat_bits(dtype, expected):
+    target = torch.npu.get_device_name().lower()
+    if not target.startswith(("ascend950", "ascend910_95", "ascend960")):
+        pytest.skip(f"{target} has no register-based FP8 vector conversion")
+    values = torch.tensor([1.5, -1.5, 2.0, -2.0, 0.0, 1.0625], device="npu")
+    block = 64
+    out = torch.full((len(expected), block), 0xC7, dtype=torch.uint8, device="npu")
+    fp8_splat_kernel[(len(expected),)](values, out, dtype, block)
+    reference = torch.tensor(expected, dtype=torch.uint8)[:, None].expand(-1, block)
+    torch.testing.assert_close(out.cpu(), reference)
+
+
 def test_masked_add():
     x, y = torch.randn(4099), torch.randn(4099)
     block = 256
