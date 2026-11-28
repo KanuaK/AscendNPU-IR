@@ -1,6 +1,6 @@
 # AscendNPU-IR 的编译需求与重构设计
 
-讨论稿 v0.9 · 2026-11-28。上游依据为 GitCode master `9cadf481`，重构分支为个人 GitHub fork 的 `refactor/compiler-architecture`。文中标有链接的用例可在该版源码中核对，第 2–4 节给出设计和验收条件，4.4 列出本分支已经接入的部分。[上游版本][revision] · [重构仓库][fork]
+讨论稿 · 2026-11-28。需求和用例取自 GitCode master `9cadf481`。实现分支已同步到 `4e3f6b9f`，包含嵌套作用域的布局传播和标量搬运修复。第 4.4 节列出已接入的转换和验证结果。[调研版本][revision] · [同步版本][upstream-sync] · [GitHub 重构分支][fork]
 
 ## 1. 重构的背景与动机
 
@@ -128,7 +128,7 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 
 ### 3.3 HFusion 在新流程中的位置
 
-**建议从核心编译路径移除 HFusion，把旧输入支持放在兼容入口。** 图融合、分块和 VF 融合仍然要实现，它们可以直接分析标准 MLIR 的迭代域、use-def 与副作用。已有的 `linalg.matmul → hivm.hir.mmadL1` 用例说明，输入本身可以记全映射所需的矩阵语义，当前映射代码位于名为 `HFusionToHIVM` 的库中。[Linalg 输入][mm-input] · [映射代码][mmmap]
+**标准的预分块 Triton 输入可以从核心编译路径移除 HFusion，旧输入由兼容入口承接。** 图融合、分块和 VF 融合仍然要实现，它们可以直接分析标准 MLIR 的迭代域、use-def 与副作用。已有的 `linalg.matmul → hivm.hir.mmadL1` 用例说明，输入本身可以记全映射所需的矩阵语义，GitCode 调研版本把对应的映射代码放在 `HFusionToHIVM` 库中。[Linalg 输入][mm-input] · [映射代码][mmmap]
 
 迁移要为旧语义逐项找到归属。标准操作完整表达的计算保留为 `linalg`、`tensor`、`arith` 或 `math`。特殊语义需要逐项承接。例如，上游将布尔 `argmin` 降为 `vreduce<min_with_index_left>` 时保留并列最小值取左侧索引的规则。舍入、量化和原子效果也要找到等价的标准表示，或使用有明确语义和 verifier 的专用操作。旧融合属性影响跨核同步的，导入时要转成设备端可识别的通信约束。VF 签名整理则随 VF 代码迁移。退出核心的可检验条件是，关闭兼容库能独立链接和编译标准输入，开启后旧 HFusion 及混合输入仍通过数值、访存与启动约定的对照测试。外部 Triton 转换目前仍会生产 HFusion，兼容入口有实际调用者。[带索引的规约][bool-argmin] · [跨核属性读取][hf-sync] · [VF 签名整理][vfargs] · [外部生产者][ta-compute]
 
@@ -181,22 +181,36 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 
 | 模块 | 当前分支可观察的行为 |
 | --- | --- |
-| 入口与设备映射（F01–F03、F05） | 标准输入从 Triton 适配器导入 kernel 参数。若地址由条件分支选择，适配器追踪所有可能的入口形参。张量算术先转为 Linalg，设备映射再选择矩阵或向量操作。普通 `f32 → f16` 窄化可保留就近偶数舍入，显式舍入或饱和用 `hivm.hir.device_cast` 表达。[入口单测](../../../../bishengir/unittests/Compiler/InputPipelineTest.cpp) · [独立与兼容映射单测](../../../../bishengir/unittests/Conversion/ToHIVM) · [数值用例](../../../../bishengir/test/Conversion/ArithToHIVMAVE) |
+| 入口与设备映射（F01–F03、F05） | 标准输入从 Triton 适配器导入 kernel 参数。若地址由条件分支选择，适配器追踪所有可能的入口形参。张量算术先转为 Linalg，设备映射再选择矩阵或向量操作。普通 `f32 → f16` 窄化可保留就近偶数舍入，显式舍入或饱和用 `hivm.hir.device_cast` 表达。在 950 上，把运行时标量转换成 FP8 后广播到整个 tile，需要先把转换保留为 `hivm.hir.vcast`，让 VF 生成向量转换指令。提前降成循环内的标量 `fptrunc` 会产生错误数值。[FP8 设备映射](../../../../bishengir/lib/Conversion/ToHIVM/FP8Cast.cpp) · [最终指令用例](../../../../bishengir/test/bishengir-compile/triton/compile-triton-scalar-fp8-cast.mlir)[入口单测](../../../../bishengir/unittests/Compiler/InputPipelineTest.cpp) · [独立与兼容映射单测](../../../../bishengir/unittests/Conversion/ToHIVM) · [数值用例](../../../../bishengir/test/Conversion/ArithToHIVMAVE) |
 | 图分块与 Host tiling（F04、P01–P02） | 图入口分别调用 kernel 形成和分块阶段，沿用现有图融合与 tiling 选择策略。选定 tiling 后，`Target/ABI` 沿调用边传播常量，统一打包 Host 和 Device 参数。[图阶段](../../../../bishengir/lib/Transforms/Tensor/KernelTransforms.cpp) · [tiling 单测](../../../../bishengir/unittests/Target/ABI/TilingTest.cpp) |
-| 数据通路、分核与向量函数（F05–F07、P03–P05、P07） | 设备阶段分别组织跨核搬运、布局转换、AIC/AIV 拆分和 VF 形成。VF 合并会检查符号可见性，函数体的向量化可由手写 VF 单独测试。[设备阶段](../../../../bishengir/lib/Transforms/Device) · [VF 合并](../../../../bishengir/lib/Transforms/Vector/MergeVectorFunctions.cpp) · [向量化单测](../../../../bishengir/unittests/Dialect/HIVM/VectorizeLinalgTest.cpp) |
+| 数据通路、分核与向量函数（F05–F07、P03–P05、P07） | 设备阶段分别组织跨核搬运、布局转换、AIC/AIV 拆分和 VF 形成。VF 合并会检查符号可见性。给定同一个手写 VF，可以独立运行向量化，再检查循环、向量读写和掩码。[设备阶段](../../../../bishengir/lib/Transforms/Device) · [VF 合并](../../../../bishengir/lib/Transforms/Vector/MergeVectorFunctions.cpp) · [向量化单测](../../../../bishengir/unittests/Dialect/HIVM/VectorizeLinalgTest.cpp) |
 | 规约和 Cube 累加（P06、P09） | 继续使用已有的树形规约与 L0C 累加优化。前者按实际规约轴拆分，后者在允许的两段矩阵乘之间保留片上累加值。[规约轴用例][tree-reduce] · [L0C 搬出用例][cube-acc] |
 | SIMT（F08、P12） | 混合调用中的线程级子模块保留 Triton lowering。共享内存 swizzle 已有独立的布局选择接口和 bank 冲突模型，继续使用现有实现。[线程级流水线](../../../../bishengir/lib/Dialect/Triton/Pipelines/TritonPipelines.cpp) · [swizzle 单测](../../../../bishengir/unittests/Conversion/TritonAscendGPUToLLVM/SharedMemorySwizzleTest.cpp) |
 | 缓冲化与存储（F09–F10、P08） | 分配器按实际 stride、偏移和对齐计算片上或 workspace 占用。分支与循环的各个来源均参与别名分析。若本轮临时写入在上轮结果的末次读取之前，循环携带当前槽和备用槽，在回边交换两个地址。[存储单测](../../../../bishengir/unittests/Transforms/Memory/StoragePlanTest.cpp) · [跨迭代回归](../../../../bishengir/test/Dialect/HIVM/plan-memory-conditional-aliases.mlir) |
 | 流水与同步（F11–F12、P10–P11） | 调度器处理执行资源和跨迭代依赖。核内同步查询切片是否相交。跨核同步可直接读取 `hivm.sync_at_compute_users`，旧输入的 `SHALLOW_CV` 在映射时转为该约定。[调度单测](../../../../bishengir/unittests/Transforms/Schedule/SmsSchedulerTest.cpp) · [同步约束用例](../../../../bishengir/test/Dialect/HIVM/block-sync-contract-errors.mlir) |
-| 启动约定与设备对象（F13–F14） | Host 回调和设备取址共用 workspace 计算，可覆盖混合核公共区、私有区和旋转槽。设备链接成功后才发布目标文件。[workspace 单测](../../../../bishengir/unittests/Target/ABI/WorkspaceTest.cpp) · [链接器单测](../../../../bishengir/unittests/Target/CodeGen/DeviceLinkerTest.cpp) |
+| 启动约定与设备对象（F13–F14） | Host 回调和设备取址共用 workspace 字节数和偏移。以 `Ascend910B4` 为例，启用 FFTS 时，启动器在锁、workspace 和用户参数之前传入一个 8 字节的基址，设备入口按同一顺序解码。图调度和独立 pass 调用同一个 tiling 参数打包函数。Host 的 tiling 大小回调返回 64 位的 `i64` 项数，workspace 回调则返回字节数。设备链接成功后才发布目标文件。[参数打包单测](../../../../bishengir/unittests/Target/ABI/TilingTest.cpp) · [入口参数单测](../../../../bishengir/unittests/Compiler/InputPipelineTest.cpp) · [workspace 单测](../../../../bishengir/unittests/Target/ABI/WorkspaceTest.cpp) · [链接器单测](../../../../bishengir/unittests/Target/CodeGen/DeviceLinkerTest.cpp) |
 | 自定义算子与通信（F15） | `Extensions/Custom` 解析原地绑定的输出编号和可选字节视图。HIVM verifier、内存效果分析和缓冲化共用该约定。`Extensions/Distributed` 分别识别需要沿用生产者核类型的通知、沿用输入布局的指针和 token，以及设备链接阶段遇到的 SHMEM 符号。[绑定单测](../../../../bishengir/unittests/Extensions/OperandBindingsTest.cpp) · [符号单测](../../../../bishengir/unittests/Extensions/ShmemTest.cpp) |
-| 采集与诊断（F16） | Proton 分析先为合法的采集区间分配编号并记录父区间，随后用同一编号生成设备侧标记和 Host 元数据。编译重试只在成功后将结果发布到调用者的模块。最终失败保留原 IR 和该次诊断，嵌套模块须保持在父符号表中的名字和可见性。[采集单测](../../../../bishengir/unittests/Extensions/ProtonScopesTest.cpp) · [重试单测](../../../../bishengir/unittests/Compiler/RetryTest.cpp) · [编译入口回归](../../../../bishengir/test/bishengir-compile/hivm/compile-pass-failure.mlir) |
+| 采集与诊断（F16） | Proton 分析先为合法的采集区间分配编号并记录父区间，随后用同一编号生成设备侧标记和 Host 元数据。编译重试只在成功后将结果发布到调用者的模块。从 MLIR pass 调用完整编译器时，驱动在私有上下文中运行，继承宿主为该管线注册的方言和外部接口。仓内 Python 入口通过 `register_dialects(ctx)` 提供这些接口。失败时保留调用方 IR、源位置和诊断附注。成功时写回通过校验的结果，保留嵌套模块在父符号表中的名字和可见性。[上下文与资源单测](../../../../bishengir/unittests/Compiler/CompileInvocationTest.cpp) · [采集单测](../../../../bishengir/unittests/Extensions/ProtonScopesTest.cpp) · [重试单测](../../../../bishengir/unittests/Compiler/RetryTest.cpp) · [Python 入口](../../../../bishengir/test/python/bishengir_compile.py) · [嵌入式编译正例](../../../../bishengir/test/bishengir-compile/hivm/compile-pass-result.mlir) · [失败诊断](../../../../bishengir/test/bishengir-compile/hivm/compile-pass-failure.mlir) |
 
-**HFusion 的边界。** 标准预分块 SIMD 的设备映射可以独立链接。符合标准入口条件的 950 Triton kernel 默认采用 V2，显式 MIX/CV 流水请求保留对应的 950 流程。完整 CLI 仍链接 HFusion。旧算子、图融合、Host tiling 策略、历史 950 V1 和部分 CPU 转换仍有实际消费者。完整产品关闭兼容库是第 3.3 节尚待实现的验收条件。[标准入口判定](../../../../bishengir/lib/Compiler/InputPipeline.cpp) · [兼容接口](../../../../bishengir/lib/Compat/HFusion/CompilerInterfaces.cpp)
+**HFusion 的边界。** 标准预分块 SIMD 的入口和设备映射均可独立链接。入口程序的 8 个用例中，有一例把张量加法、屏障和两次打印从 Triton adapter 一直编译到 HIVM。设备映射程序的 12 个用例覆盖标准算术、矩阵、归约和目标相关的 FP8 转换。两者的实际链接命令均没有 HFusion 库。含旧操作的混合测试覆盖 7 个用例，链接 HFusion 的兼容、方言和工具库。[标准入口测试](../../../../bishengir/unittests/Compiler/InputPipelineTest.cpp) · [独立和混合设备映射测试](../../../../bishengir/unittests/Conversion/ToHIVM)
 
-**设备验收。** Triton-Ascend 用例核对实际选中的候选编译器，使用独立缓存，并将 NPU 输出与 CPU 参考比较。用例包括带尾块的加法、行求和、softmax、带并列负值和全 NaN 的两种 argmax、矩阵乘，以及按运行时行数迭代的 kernel。最后一例分别传入一行和五行，检查零次和多次迭代时对上一行数据的处理。[Triton 设备用例](../../../../integration/triton_ascend/test_compiler_architecture.py)
+符合标准入口条件的 950 Triton kernel 通常采用 V2，VF 合并可在缓冲化前或后完成。指定 UB 预算感知分组、VF 栈限制或 MIX/CV 流水时，自动选路保留实现该策略的流程。用 Triton 实际编译参数在 A2 和 950 重放带尾块加法和带索引 argmax，两例在两台机器上都执行了 `import-standard-triton-kernel`。完整 CLI 仍链接 HFusion。旧算子、图融合、Host tiling 策略、历史 950 V1 和部分 CPU 转换仍有实际消费者。完整产品关闭兼容库是第 3.3 节尚待实现的验收条件。[标准入口判定](../../../../bishengir/lib/Compiler/InputPipeline.cpp) · [兼容接口](../../../../bishengir/lib/Compat/HFusion/CompilerInterfaces.cpp)
+
+**设备验收。** Triton-Ascend 用例核对实际选中的候选编译器，使用独立缓存，并将 NPU 输出与 CPU 参考比较。用例包括带尾块的加法、行求和、softmax、两种 argmax、矩阵乘，以及按运行时行数迭代的 kernel。加法要求前 4099 个元素全部写回，同时检查最后一个 tile 的 253 个无效位置保留哨兵。argmax 分别检查并列负值取左侧索引，以及全 NaN 输入返回有效索引。循环用例分别传入一行和五行，检查零次和多次迭代时对上一行数据的处理。950 另测 E4M3FN 和 E5M2 两种 FP8 格式。用例写回原始字节，检查正负数、零和舍入边界，例如同一个 `1.5` 分别应写成 `0x3c` 和 `0x3e`。[Triton 设备用例](../../../../integration/triton_ascend/test_compiler_architecture.py)
+
+下表记录远端验证。每台服务器都构建 `bishengir-compile`、`bishengir-opt` 和 `hivmc`，由 Triton 核对本次实际使用的编译器路径。GTest 一栏覆盖构建中全部 38 个模块测试程序。设备编译器、单元测试和 lit 的受测源码固定在 `23ebce399016`。随后 `39b2913743aa` 仅将 Python 用例中的广播写在 FP8 转换前，以匹配 Triton 的 ranked tensor 接口。两台服务器均核对了归档差异，在该版用例上重新运行实卡测试。[编译器提交](https://github.com/KanuaK/AscendNPU-IR/commit/23ebce399016197e0c16c86cc107331dd98a5595) · [设备用例提交](https://github.com/KanuaK/AscendNPU-IR/commit/39b2913743aa56b374cd19f6952a1ef00776f465)
+
+| 环境 | 模块单测 | BiShengIR lit | Triton 实卡 |
+| --- | --- | --- | --- |
+| A2 · Ascend910B4 · CANN 9.0 | 539/539 通过 | 全部 1753 项，1533 通过、196 项环境不支持、2 项预期失败、22 项失败 | 7 项通用用例通过，2 项寄存器架构 FP8 用例跳过 |
+| 950 · Ascend950PR_9579 · CANN 9.1 运行时，使用 9.2 weekly 模板和反汇编器 | 539/539 通过 | 全部 1753 项，1612 通过、139 项环境不支持、2 项预期失败、0 项失败 | 9/9 通过，含 7 项通用用例和 2 项 FP8 原始字节核对 |
+
+A2 的 22 项失败在同机运行 GitCode 基线时逐项复现。其中 21 项调用 950 编译器时传入了 CANN 9.0 不支持的 `--cce-disable-asc-reserved-ubuf`，另 1 项为 `compact-slice-2d.mlir` 的反汇编检查。该用例编译 950 的 C310 指令。A2 上候选和调研基线生成的对象逐字节相同。950 默认的 CANN 9.1 反汇编器使同一条 FileCheck 失败。换用与目标匹配的 CANN 9.2 objdump，同一对象解出预期的 DMA 指令，完整 lit 的其余结果一致。[C310 用例](../../../../bishengir/test/bishengir-compile/hivm/compact-slice-2d.mlir)
+
+A2 CANN 9.0 设备头缺少上游打印模板使用的 `CCE_PRINT_CC`，该环境实际沿用已校验的 C220 设备模板，并构建本轮 Host bitcode。两套嵌入式入口也分别实际生成了设备对象，并把结果 LLVM IR 交还给调用者。本轮设备用例核对数值与访存边界。优化收益需按第 4.3 节的口径计时。[嵌入式入口用例](../../../../bishengir/test/bishengir-compile/hivm/compile-pass-result.mlir)
 
 [revision]: https://gitcode.com/Ascend/AscendNPU-IR/commit/9cadf4810d8f569512eccd46015ab2793e3e8c1d
+[upstream-sync]: https://gitcode.com/Ascend/AscendNPU-IR/commit/4e3f6b9f7623649804b84ccc9a502379fb982644
 [fork]: https://github.com/KanuaK/AscendNPU-IR/tree/refactor/compiler-architecture
 [inputs]: https://gitcode.com/Ascend/AscendNPU-IR/blob/9cadf4810d8f569512eccd46015ab2793e3e8c1d/docs/source/zh_cn/developer_guide/conversion/interface_api.md
 [ta-add]: https://gitcode.com/Ascend/AscendNPU-IR/blob/9cadf4810d8f569512eccd46015ab2793e3e8c1d/bishengir/test/bishengir-compile/triton/compile-triton-add.mlir#L7
