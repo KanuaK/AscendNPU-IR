@@ -26,6 +26,7 @@ add_bishengir_library(BiShengIRCompilePassEnvironment
 
   PARTIAL_SOURCES_INTENDED
   DEPENDS
+  BiShengIROptionsIncGen
   ${triton_deps}
 
   LINK_LIBS PUBLIC
