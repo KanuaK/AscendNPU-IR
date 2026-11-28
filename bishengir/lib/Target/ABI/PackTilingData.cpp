@@ -63,14 +63,19 @@ bool isEmptyTilingFunc(func::FuncOp func) {
   return func.getNumResults() == 0;
 }
 
-std::optional<MemRefType> tryGetPackedTilingType(func::FuncOp tilingFunc) {
+FailureOr<MemRefType> getPackedTilingType(func::FuncOp tilingFunc) {
   for (unsigned argIdx = 0; argIdx < tilingFunc.getNumArguments(); argIdx++) {
     if (hacc::utils::isKernelArg(tilingFunc, argIdx,
                                  hacc::KernelArgType::kTilingStruct)) {
-      return cast<MemRefType>(tilingFunc.getFunctionType().getInput(argIdx));
+      auto type =
+          dyn_cast<MemRefType>(tilingFunc.getFunctionType().getInput(argIdx));
+      if (!type)
+        return tilingFunc.emitOpError(
+            "expected a memref for the packed tiling argument");
+      return type;
     }
   }
-  return {};
+  return MemRefType{};
 }
 
 static DictionaryAttr getKernelArgTypeAttr(OpBuilder &builder,
@@ -83,21 +88,20 @@ static DictionaryAttr getKernelArgTypeAttr(OpBuilder &builder,
 ///   {original_kernel_name}_{tiling_function_suffix}
 /// If the tiling function name follows this convention, return the
 /// original kernel name.
-static std::string getOriginalKernelName(const std::string &tilingFuncName) {
-  auto tilingFuncNameSuffixPos = tilingFuncName.find(
-      hacc::stringifyHostFuncType(hacc::HostFuncType::kTilingFunction));
-  if (tilingFuncNameSuffixPos == std::string::npos)
-    return tilingFuncName;
-
-  return tilingFuncName.substr(0, tilingFuncNameSuffixPos - 1);
+static std::string getOriginalKernelName(StringRef name) {
+  std::string suffix =
+      ("_" + hacc::stringifyHostFuncType(hacc::HostFuncType::kTilingFunction))
+          .str();
+  name.consume_back(suffix);
+  return name.str();
 }
 
 /// Try to get the one and only `func.call` op within the `scf.switch` op's
 /// block.
 static FailureOr<func::CallOp> getUniqueTilingCaseCallInBlock(Block &block) {
-  std::optional<func::CallOp> tilingCaseCall = std::nullopt;
+  func::CallOp tilingCaseCall;
   auto caseWalkResult = block.walk([&](func::CallOp call) {
-    if (tilingCaseCall.has_value()) {
+    if (tilingCaseCall) {
       call->emitError() << "multiple device function call found within "
                            "same switch block";
       return WalkResult::interrupt();
@@ -108,7 +112,10 @@ static FailureOr<func::CallOp> getUniqueTilingCaseCallInBlock(Block &block) {
   if (caseWalkResult.wasInterrupted())
     return failure();
 
-  return *tilingCaseCall;
+  if (!tilingCaseCall)
+    return block.getParentOp()->emitOpError(
+        "tiling case must call a device function");
+  return tilingCaseCall;
 }
 
 /// Load the `idx`-th tiling data from the `tilingStruct`.
@@ -347,12 +354,6 @@ public:
 
 private:
   struct TilingFuncInfo {
-    /// Get the number of tiling data produced by this tiling function.
-    unsigned getTilingStructSize() const {
-      return tilingStructType == MemRefType() ? 0
-                                              : tilingStructType.getDimSize(0);
-    }
-
     bool needPackTiling{false};
     StringRef tilingFuncName;
     MemRefType tilingStructType{};
@@ -384,9 +385,10 @@ private:
       TilingFuncInfo &tilingFuncInfo = tilingFuncInfos[funcOp.getSymName()];
       tilingFuncInfo.tilingFuncName = funcOp.getSymName();
 
-      std::optional<MemRefType> packedTilingType =
-          tryGetPackedTilingType(funcOp);
-      if (packedTilingType.has_value()) {
+      auto packedTilingType = getPackedTilingType(funcOp);
+      if (failed(packedTilingType))
+        return WalkResult::interrupt();
+      if (*packedTilingType) {
         tilingFuncInfo.tilingStructType = *packedTilingType;
         return WalkResult::skip();
       }
@@ -450,9 +452,16 @@ private:
         if (info == tilingFuncInfos.end())
           return tilingFunc.emitOpError(
               "expected a host tiling function for the tiling size callback");
+        // The callback returns a static count of i64 entries. An already
+        // packed ABI may be dynamic when no such callback was requested.
+        auto type = info->second.tilingStructType;
+        if (type && (type.getRank() != 1 || !type.hasStaticShape() ||
+                     !type.getElementType().isInteger(64)))
+          return tilingFunc.emitOpError(
+              "tiling size callback requires a static rank-one i64 memref");
+        int64_t entries = type ? type.getDimSize(0) : 0;
         OpBuilder builder(deviceFuncs.front());
-        if (failed(emitTilingSizeCallback(builder, tilingFuncName,
-                                          info->second.getTilingStructSize(),
+        if (failed(emitTilingSizeCallback(builder, tilingFuncName, entries,
                                           deviceFuncs)))
           return failure();
       }
@@ -956,10 +965,10 @@ private:
   }
 
   LogicalResult emitTilingSizeCallback(OpBuilder &builder,
-                                       StringRef tilingFuncName, unsigned size,
+                                       StringRef tilingFuncName, int64_t size,
                                        ArrayRef<func::FuncOp> devices) {
     auto name = constructHostFunctionName(
-        getOriginalKernelName(tilingFuncName.str()),
+        getOriginalKernelName(tilingFuncName),
         hacc::HostFuncType::kGetTilingStructSizeFunction);
     auto signature = builder.getFunctionType({}, {builder.getI64Type()});
     Location loc = devices.front()->getLoc();

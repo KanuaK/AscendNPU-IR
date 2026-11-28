@@ -7,11 +7,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Target/ABI/Tiling.h"
+#include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Target/ABI/TilingCallSites.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
@@ -179,6 +181,80 @@ TEST_F(TilingABI, ConstantTilingDataUsesEachCallersOwnArgumentPosition) {
     ASSERT_EQ(call.getNumOperands(), 1u);
     EXPECT_EQ(call.getOperand(0), fn.getArgument(0));
   }
+}
+
+TEST_F(TilingABI, PrepackedCallbackKeepsTheKernelNameAndFullWidthCount) {
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @a_tiling_function_v2_tiling_function(%buf: memref<4294967297xi64> {hacc.arg_type = #hacc.arg_type<tiling_struct>})
+        attributes {hacc.function_kind = #hacc.function_kind<HOST>, hacc.host_func_type = #hacc.host_func_type<tiling_function>} { return }
+    func.func @kernel(%buf: memref<4294967297xi64> {hacc.arg_type = #hacc.arg_type<tiling_struct>})
+        attributes {hacc.tiling_function = #hacc.tiling_function<@a_tiling_function_v2_tiling_function>} { return }
+    )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  bishengir::abi::PackTilingDataOptions options;
+  options.emitGetTilingStructSizeFunction = true;
+  PassManager pm(&context);
+  pm.addPass(bishengir::abi::createPackTilingDataPass(options));
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  auto callback = module->lookupSymbol<func::FuncOp>(
+      "a_tiling_function_v2_get_tiling_struct_size_function");
+  ASSERT_TRUE(callback);
+  auto count = cast<func::ReturnOp>(callback.front().getTerminator())
+                   .getOperand(0)
+                   .getDefiningOp<arith::ConstantIntOp>();
+  ASSERT_TRUE(count);
+  EXPECT_EQ(count.value(), 4294967297LL);
+}
+
+TEST_F(TilingABI, DynamicPrepackedSizeNeedsAStaticCallbackContract) {
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @tile(%buf: memref<?xi64> {hacc.arg_type = #hacc.arg_type<tiling_struct>})
+        attributes {hacc.function_kind = #hacc.function_kind<HOST>, hacc.host_func_type = #hacc.host_func_type<tiling_function>} { return }
+    func.func @kernel(%buf: memref<?xi64> {hacc.arg_type = #hacc.arg_type<tiling_struct>})
+        attributes {hacc.tiling_function = #hacc.tiling_function<@tile>} { return }
+    )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  bishengir::abi::PackTilingDataOptions options;
+  ASSERT_TRUE(succeeded(bishengir::abi::packTilingData(*module, options)));
+  options.emitGetTilingStructSizeFunction = true;
+  bool diagnosed = false;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic &d) {
+    diagnosed |=
+        d.str().find("static rank-one i64 memref") != std::string::npos;
+    return success();
+  });
+  EXPECT_TRUE(failed(bishengir::abi::packTilingData(*module, options)));
+  EXPECT_TRUE(diagnosed);
+}
+
+TEST_F(TilingABI, EmptyDispatchCaseReportsMissingDeviceCall) {
+  context.getOrLoadDialect<scf::SCFDialect>();
+  context.getOrLoadDialect<annotation::AnnotationDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @tile(%n: i64) -> (i64 {hacc.arg_type = #hacc.arg_type<tiling_key>})
+        attributes {hacc.function_kind = #hacc.function_kind<HOST>, hacc.host_func_type = #hacc.host_func_type<tiling_function>} {
+      return %n : i64
+    }
+    func.func @dispatch(%key: index, %fallback: tensor<1xf32>) -> tensor<1xf32> {
+      %r = scf.index_switch %key -> tensor<1xf32>
+      case 0 { scf.yield %fallback : tensor<1xf32> }
+      default { scf.yield %fallback : tensor<1xf32> }
+      annotation.mark %r {hacc.tiling_function = #hacc.tiling_function<@tile>} : tensor<1xf32>
+      return %r : tensor<1xf32>
+    }
+    )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  bool diagnosed = false;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic &d) {
+    diagnosed |= d.str().find("tiling case must call a device function") !=
+                 std::string::npos;
+    return success();
+  });
+  EXPECT_TRUE(failed(bishengir::abi::packTilingData(*module, {})));
+  EXPECT_TRUE(diagnosed);
 }
 
 TEST_F(TilingABI, AddressTakenFunctionDoesNotPublishPartialCallerInfo) {
