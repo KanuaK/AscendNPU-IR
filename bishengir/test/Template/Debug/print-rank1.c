@@ -6,6 +6,7 @@
 //
 // CHECK: rank1:
 // CHECK-NEXT: [1,2,3]
+// CHECK-NEXT: prefix %d
 
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #define HIVM_MLIR_TEMPLATE_DEBUG_UTILS_H
 #define CCE_PRINT_SIMT 1
 #define CCE_PRINT_CC
+#define CCE_DEBUG_NAME(name) name
 // Turn [aicore] into an ignored C++ attribute for host compilation.
 #define aicore [npuir_test::aicore]
 #define __gm__
@@ -56,4 +58,6 @@ int main() {
   memref_t<int32_t, 1> arg{data, data, 0, {3}, {1}};
   char prefix[] = "rank1:";
   print_nd_core<int32_t, int32_t, 1>(prefix, 6, &arg, 0);
+  char message[] = "prefix %d ignored";
+  CCE_DEBUG_NAME(_mlir_ciface_print_prefix)(message, sizeof("prefix %d") - 1);
 }

@@ -123,6 +123,9 @@
   REGISTER_ASSERT_TENSOR(8, mem)
 
 extern "C" {
+[aicore] CCE_PRINT_CC __attribute__((always_inline)) void
+CCE_DEBUG_NAME(_mlir_ciface_print_prefix)(__gm__ char *prefix, int64_t length);
+
 // declare __gm__ versions for both cube core and vector core
 
 DECLARE_PRINT_SCALAR(int8_t, gm);
