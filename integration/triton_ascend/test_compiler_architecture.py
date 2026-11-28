@@ -125,7 +125,7 @@ def test_argmax_ties_and_negative_values():
 def test_argmax_all_nan_returns_an_input_index():
     n = 16
     data = torch.full((n,), float("nan"), device="npu")
-    out = torch.empty(1, dtype=torch.int32, device="npu")
+    out = torch.full((1,), -1, dtype=torch.int32, device="npu")
     argmax_kernel[(1,)](data, out, n, n)
     assert 0 <= out.cpu().item() < n
 
@@ -135,7 +135,9 @@ def test_loop_carried_values_on_zero_and_multiple_iterations():
     x = ((torch.arange(rows * cols, dtype=torch.int32) * 7) % 19 - 9).reshape(rows, cols)
     data = x.npu()
     for count in (1, rows):
-        out = torch.empty(cols, dtype=torch.int32, device="npu")
+        out = torch.full(
+            (cols,), torch.iinfo(torch.int32).min, dtype=torch.int32, device="npu"
+        )
         actual_count = torch.tensor([count], dtype=torch.int32, device="npu")
         adjacent_rows_kernel[(triton.cdiv(cols, block),)](data, actual_count, out, cols, block)
         expected = (x[:count - 1] * x[1:count]).sum(dim=0, dtype=torch.int32)
