@@ -72,12 +72,12 @@ LogicalResult lowerFP8Cast(Operation *root, Operation *cast, Value input,
   // through f32 is exact in both directions because one side is FP8.
   if (!wide.isF32() && (!module || !hacc::utils::isAscend960(module)))
     input = hivm::castTo(rewriter, loc, input, round, rewriter.getF32Type())
-                .getResult(0);
+                ->getResult(0);
   Value converted =
       rewriter
           .create<hivm::VCastOp>(loc, TypeRange{dest.getType()}, input, dest,
                                  round, hivm::TypeFnAttr{})
-          .getResult(0);
+          ->getResult(0);
   if (singleLane) {
     Value zero = rewriter.create<arith::ConstantIndexOp>(loc, 0);
     converted =
