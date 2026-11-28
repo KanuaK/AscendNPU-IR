@@ -1,4 +1,4 @@
-//===- CompileResultDialects.h
+//===- CompilePassEnvironment.h
 //------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -7,8 +7,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef BISHENGIR_LIB_TOOLS_COMPILE_RESULT_DIALECTS_H
-#define BISHENGIR_LIB_TOOLS_COMPILE_RESULT_DIALECTS_H
+#ifndef BISHENGIR_LIB_TOOLS_COMPILE_PASS_ENVIRONMENT_H
+#define BISHENGIR_LIB_TOOLS_COMPILE_PASS_ENVIRONMENT_H
 
 namespace mlir {
 class DialectRegistry;
@@ -16,8 +16,10 @@ class MLIRContext;
 } // namespace mlir
 
 namespace bishengir {
+class BiShengIRCompileMainConfig;
 void registerCompileResultDialects(mlir::DialectRegistry &registry);
-void registerDriverTranslations(mlir::MLIRContext &context);
+void prepareEmbeddedCompiler(mlir::MLIRContext &context,
+                             BiShengIRCompileMainConfig &config);
 } // namespace bishengir
 
-#endif // BISHENGIR_LIB_TOOLS_COMPILE_RESULT_DIALECTS_H
+#endif // BISHENGIR_LIB_TOOLS_COMPILE_PASS_ENVIRONMENT_H

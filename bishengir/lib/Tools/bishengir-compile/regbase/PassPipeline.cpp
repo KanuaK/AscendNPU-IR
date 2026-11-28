@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipeline.h"
-#include "../CompileResultDialects.h"
+#include "../CompilePassEnvironment.h"
 #include "bishengir/Compiler/ModuleResult.h"
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipelineV2.h"
 
@@ -720,7 +720,7 @@ public:
 
     auto compile =
         [&](OwningOpRef<ModuleOp> input) -> FailureOr<OwningOpRef<ModuleOp>> {
-      registerDriverTranslations(*input->getContext());
+      prepareEmbeddedCompiler(*input->getContext(), config);
       if (failed(runRegBasePipeline(*input, config)))
         return failure();
       return std::move(input);

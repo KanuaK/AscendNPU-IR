@@ -1,4 +1,4 @@
-//===- CompileResultDialects.cpp
+//===- CompilePassEnvironment.cpp
 //------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -7,11 +7,15 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "CompileResultDialects.h"
+#include "CompilePassEnvironment.h"
 #include "bishengir/InitAllDialects.h"
 #include "bishengir/Target/LLVMIR/Dialect/All.h"
+#include "bishengir/Tools/Utils/Utils.h"
+#include "bishengir/Tools/bishengir-compile/Config.h"
 #include "mlir/InitAllDialects.h"
 #include "mlir/Target/LLVMIR/Dialect/All.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/Program.h"
 
 namespace bishengir {
 /// A compile pass can return front-end, device or LLVM IR depending on its
@@ -46,7 +50,22 @@ void registerCompileResultDialects(mlir::DialectRegistry &registry) {
 
 /// An embedding may only register parsing and passes (for example,
 /// bishengir-opt). Device emission uses the same translations as the CLI.
-void registerDriverTranslations(mlir::MLIRContext &context) {
+void prepareEmbeddedCompiler(mlir::MLIRContext &context,
+                             BiShengIRCompileMainConfig &config) {
+  // Both drivers resolve their installed template bitcode relative to this
+  // executable. Prefer the same installation as the embedding tool. Python
+  // can also select the compiler through its activated environment.
+  constexpr llvm::StringLiteral tool = "bishengir-compile";
+  std::string host = getExecutablePath(
+      tool.data(), reinterpret_cast<void *>(&prepareEmbeddedCompiler));
+  llvm::StringRef bin = llvm::sys::path::parent_path(host);
+  if (!bin.empty())
+    if (auto sibling = llvm::sys::findProgramByName(tool, {bin}))
+      config.setExecutablePath(*sibling);
+  if (config.getExecutablePath().empty())
+    if (auto selected = llvm::sys::findProgramByName(tool))
+      config.setExecutablePath(*selected);
+
   mlir::DialectRegistry registry;
   mlir::registerAllToLLVMIRTranslations(registry);
   bishengir::registerAllToLLVMIRTranslations(registry);

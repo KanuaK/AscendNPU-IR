@@ -16,7 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/PassPipeline.h"
-#include "CompileResultDialects.h"
+#include "CompilePassEnvironment.h"
 #include "bishengir/Compiler/InputPipeline.h"
 #include "bishengir/Compiler/ModuleResult.h"
 #include "bishengir/Config/bishengir-config.h"
@@ -238,7 +238,7 @@ public:
 
     config.setHIVMCArgs(collectedArgs);
     auto compile = [&](OwningOpRef<ModuleOp> input) {
-      registerDriverTranslations(*input->getContext());
+      prepareEmbeddedCompiler(*input->getContext(), config);
       return runBiShengIRPipeline(input.release(), config);
     };
     if (failed(compiler::runIsolatedCompile(moduleOp, compile)))

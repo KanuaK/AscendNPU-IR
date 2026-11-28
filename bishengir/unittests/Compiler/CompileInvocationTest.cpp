@@ -32,7 +32,7 @@ TEST(CompileInvocation, PublishesResourcesWithTheirRequestedAlignment) {
                            values.size() * sizeof(int32_t)),
       128);
   auto type = RankedTensorType::get({4}, builder.getI32Type());
-  (*module)->setAttr("test.data", DenseI32ResourceElementsAttr::get(
+  (*module)->setAttr("test.data", DenseResourceElementsAttr::get(
                                       type, "weights", std::move(blob)));
 
   auto compile =

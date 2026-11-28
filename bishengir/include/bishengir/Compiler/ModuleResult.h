@@ -28,7 +28,8 @@ mlir::LogicalResult adoptModuleResult(mlir::ModuleOp destination,
 /// input in a separate context and returns the winning module in that context.
 /// The caller receives diagnostics, including their locations and notes. Only
 /// a verified result is published, preserving the caller's module identity.
-/// The enclosing pass declares the dialects its compiler can introduce.
+/// The caller registers constructors for input dialects. The enclosing pass
+/// declares the output dialects its compiler can introduce.
 using CompileModule =
     llvm::function_ref<mlir::FailureOr<mlir::OwningOpRef<mlir::ModuleOp>>(
         mlir::OwningOpRef<mlir::ModuleOp>)>;
