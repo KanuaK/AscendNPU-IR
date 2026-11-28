@@ -9,6 +9,7 @@
 
 #include "bishengir/Compiler/ModuleResult.h"
 #include "mlir/Bytecode/BytecodeWriter.h"
+#include "mlir/Bytecode/Encoding.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
@@ -24,7 +25,12 @@ namespace {
 OwningOpRef<ModuleOp> copyModule(ModuleOp from, MLIRContext &to) {
   llvm::SmallVector<char> data;
   llvm::raw_svector_ostream stream(data);
-  if (failed(writeBytecodeToFile(from, stream)))
+  // The pinned LLVM dialect reads native load/store properties from newer
+  // Triton producers, but its corresponding writeProperties emits no bytes.
+  // For a local round trip, encode inherent properties as attributes.
+  BytecodeWriterConfig config;
+  config.setDesiredBytecodeVersion(bytecode::kNativePropertiesEncoding - 1);
+  if (failed(writeBytecodeToFile(from, stream, config)))
     return {};
   // MLIR 19 writes resource alignment relative to the start of the file but
   // reads against absolute addresses. Every aligned blob has a nonzero file

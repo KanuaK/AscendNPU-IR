@@ -138,7 +138,7 @@ TEST(GraphTiling, SchedulersKeepTheirOwnBlockCounts) {
   builder.setInsertionPointToStart(module->getBody());
   auto func = builder.create<mlir::func::FuncOp>(
       builder.getUnknownLoc(), "kernel", builder.getFunctionType({}, {}));
-  mlir::hfusion::AutoScheduleOptions options;
+  mlir::AutoScheduleOptions options;
   options.blockDim = 40;
   mlir::hfusion::ShallowCVScheduler first(func, options);
   options.blockDim = 20;

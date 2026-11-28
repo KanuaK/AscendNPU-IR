@@ -8,12 +8,14 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Compiler/ModuleResult.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectResourceBlobManager.h"
+#include "mlir/Parser/Parser.h"
 #include "gtest/gtest.h"
 #include <iterator>
 
@@ -55,6 +57,38 @@ TEST(CompileInvocation, PublishesResourcesWithTheirRequestedAlignment) {
   EXPECT_EQ(data.getRawHandle().getBlob()->getDataAlignment(), 128u);
 }
 
+TEST(CompileInvocation, PreservesLLVMMemoryPropertiesAcrossContexts) {
+  DialectRegistry registry;
+  registry.insert<LLVM::LLVMDialect>();
+  MLIRContext parent(registry);
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      llvm.func @copy(%p: !llvm.ptr, %q: !llvm.ptr) {
+        %v = llvm.load volatile %p {alignment = 32 : i64} : !llvm.ptr -> i32
+        llvm.store volatile %v, %q {alignment = 16 : i64} : i32, !llvm.ptr
+        llvm.return
+      }
+    }
+  )mlir",
+                                            &parent);
+  ASSERT_TRUE(module);
+  auto compile =
+      [](OwningOpRef<ModuleOp> input) -> FailureOr<OwningOpRef<ModuleOp>> {
+    return std::move(input);
+  };
+  ASSERT_TRUE(succeeded(runIsolatedCompile(*module, compile)));
+  auto function = module->lookupSymbol<LLVM::LLVMFuncOp>("copy");
+  ASSERT_TRUE(function);
+  auto &block = function.getBody().front();
+  auto load = dyn_cast<LLVM::LoadOp>(block.front());
+  ASSERT_TRUE(load);
+  EXPECT_TRUE(load.getVolatile_());
+  EXPECT_EQ(load.getAlignment().value_or(0), 32u);
+  auto store = dyn_cast<LLVM::StoreOp>(load->getNextNode());
+  ASSERT_TRUE(store);
+  EXPECT_TRUE(store.getVolatile_());
+  EXPECT_EQ(store.getAlignment().value_or(0), 16u);
+}
 TEST(CompileInvocation, ForwardsDiagnosticTreeAndRetainsInputOnFailure) {
   MLIRContext parent;
   OwningOpRef<ModuleOp> module = ModuleOp::create(UnknownLoc::get(&parent));

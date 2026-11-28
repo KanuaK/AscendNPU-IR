@@ -19,6 +19,8 @@ target_link_libraries(BiShengIRCompilerRetryTests PRIVATE
   BiShengIRRetriablePassManager
   BiShengIRCompileConfigLib
   MLIRFuncDialect
+  MLIRLLVMDialect
+  MLIRParser
   MLIRPass
 )
 
