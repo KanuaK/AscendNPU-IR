@@ -278,42 +278,25 @@ private:
   std::optional<SmallVector<Value>> callOperands;
 };
 
-struct PackTilingDataPass
-    : public impl::PackTilingDataBase<PackTilingDataPass> {
+class TilingDataPacker {
 public:
-  explicit PackTilingDataPass(const PackTilingDataOptions &options)
-      : PackTilingDataBase(options) {}
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    PackTilingDataBase::getDependentDialects(registry);
-    hacc::func_ext::registerHACCDialectExtension(registry);
+  TilingDataPacker(ModuleOp module, const PackTilingDataOptions &options)
+      : module(module), packTilingKey(options.packTilingKey),
+        emitGetTilingStructSizeFunction(
+            options.emitGetTilingStructSizeFunction) {
+    for (const std::string &symbol : options.includeSymbols)
+      includeSymbolSet.insert(StringAttr::get(module.getContext(), symbol));
   }
 
-  LogicalResult initialize(MLIRContext *context) override {
-    for (const std::string &symbol : includeSymbols) {
-      includeSymbolSet.insert(StringAttr::get(context, symbol));
-    }
-    return success();
-  }
-
-  void runOnOperation() final {
-    // A PassManager may run this pass on several modules. Drop all prior IR
-    // handles.
-    tilingFuncInfos.clear();
-    tilingFunc2TilingCaseInfo.clear();
-    tilingFuncToDeviceFuncs.clear();
-    resourceIsManagedByCaller.clear();
-    ModuleOp mod = getOperation();
-    if (failed(collectTilingFuncInfo(mod))) {
-      mod->emitError() << "failed to collect tiling function information";
-      signalPassFailure();
-      return;
+  LogicalResult run() {
+    if (failed(collectTilingFuncInfo(module))) {
+      module.emitError() << "failed to collect tiling function information";
+      return failure();
     }
 
-    if (failed(collectTilingCaseInfo(mod))) {
-      mod->emitError() << "failed to collect tiling case information";
-      signalPassFailure();
-      return;
+    if (failed(collectTilingCaseInfo(module))) {
+      module.emitError() << "failed to collect tiling case information";
+      return failure();
     }
 
     for (auto &[tilingFuncName, tilingFuncInfo] : tilingFuncInfos) {
@@ -322,8 +305,7 @@ public:
 
       // Pack tiling for tiling func
       if (failed(packTilingForTilingFunc(tilingFuncInfo))) {
-        signalPassFailure();
-        return;
+        return failure();
       }
 
       // Pack tiling for device functions
@@ -332,8 +314,7 @@ public:
             "Packing tiling data in device func : " << deviceFunc.getSymName());
         if (failed(packTilingForDeviceFunc(deviceFunc, tilingFuncInfo))) {
           deviceFunc->emitError() << "Fail to modify device function";
-          signalPassFailure();
-          return;
+          return failure();
         }
       }
 
@@ -341,8 +322,7 @@ public:
       if (failed(fixCallSiteOfTilingFunc(tilingFuncInfo))) {
         tilingFuncInfo.tilingFunc.emitError()
             << "Fail to fix call site for tiling function";
-        signalPassFailure();
-        return;
+        return failure();
       }
     }
 
@@ -361,7 +341,8 @@ public:
 
       return isEmptyTilingFunc(funcOp);
     };
-    bishengir::eliminateDeadFunctions(mod, {removeEmptyTiling});
+    bishengir::eliminateDeadFunctions(module, {removeEmptyTiling});
+    return success();
   }
 
 private:
@@ -440,7 +421,7 @@ private:
         return WalkResult::skip();
 
       auto tilingFuncName = tilingFuncAttr.getFuncNameStr();
-      if (!isIncluded(StringAttr::get(&getContext(), tilingFuncName)))
+      if (!isIncluded(StringAttr::get(module.getContext(), tilingFuncName)))
         return WalkResult::skip();
       tilingFuncToDeviceFuncs[tilingFuncName].push_back(deviceFunc);
 
@@ -576,7 +557,7 @@ private:
     // Verify that the device function called indeed uses the target tiling
     // function
     auto deviceFuncName = callSite.getCallee();
-    auto deviceFunc = getOperation().lookupSymbol<func::FuncOp>(deviceFuncName);
+    auto deviceFunc = module.lookupSymbol<func::FuncOp>(deviceFuncName);
     if (!deviceFunc) {
       callSite->emitError()
           << "reference to undefined function '" << deviceFuncName << "'";
@@ -934,7 +915,7 @@ private:
       // Remove the tiling key/data arguments in the caller.
       auto tilingCaseCaller = tilingCaseInfo.getCaller();
       std::optional<SymbolTable::UseRange> maybeUses =
-          tilingCaseCaller.getSymbolUses(getOperation());
+          tilingCaseCaller.getSymbolUses(module);
       if (maybeUses.has_value() && !maybeUses->empty())
         return tilingCaseCaller->emitError()
                << "Currently don't support nested calls in host";
@@ -982,7 +963,7 @@ private:
         hacc::HostFuncType::kGetTilingStructSizeFunction);
     auto signature = builder.getFunctionType({}, {builder.getI64Type()});
     Location loc = devices.front()->getLoc();
-    if (auto *existing = getOperation().lookupSymbol(name)) {
+    if (auto *existing = module.lookupSymbol(name)) {
       auto callback = dyn_cast<func::FuncOp>(existing);
       if (!callback || callback.getFunctionType() != signature ||
           hacc::utils::getHostFuncType(callback) !=
@@ -1000,13 +981,16 @@ private:
     }
 
     auto symbol =
-        hacc::GetTilingStructSizeFunctionAttr::get(&getContext(), name);
+        hacc::GetTilingStructSizeFunctionAttr::get(module.getContext(), name);
     for (func::FuncOp device : devices)
       device->setAttr(hacc::GetTilingStructSizeFunctionAttr::name, symbol);
     return success();
   }
 
 private:
+  ModuleOp module;
+  bool packTilingKey;
+  bool emitGetTilingStructSizeFunction;
   llvm::StringMap<TilingFuncInfo> tilingFuncInfos;
   llvm::StringMap<std::vector<TilingCaseGroupInfo>> tilingFunc2TilingCaseInfo;
   llvm::StringMap<SmallVector<func::FuncOp>> tilingFuncToDeviceFuncs;
@@ -1014,7 +998,31 @@ private:
   DenseSet<StringAttr> includeSymbolSet;
 };
 
+struct PackTilingDataPass
+    : public impl::PackTilingDataBase<PackTilingDataPass> {
+  explicit PackTilingDataPass(const PackTilingDataOptions &options)
+      : PackTilingDataBase(options) {}
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    PackTilingDataBase::getDependentDialects(registry);
+    hacc::func_ext::registerHACCDialectExtension(registry);
+  }
+
+  void runOnOperation() final {
+    PackTilingDataOptions options;
+    options.includeSymbols = *includeSymbols;
+    options.packTilingKey = packTilingKey;
+    options.emitGetTilingStructSizeFunction = emitGetTilingStructSizeFunction;
+    if (failed(packTilingData(getOperation(), options)))
+      signalPassFailure();
+  }
+};
 } // namespace
+
+LogicalResult packTilingData(ModuleOp module,
+                             const PackTilingDataOptions &options) {
+  return TilingDataPacker(module, options).run();
+}
 
 std::unique_ptr<Pass>
 createPackTilingDataPass(const PackTilingDataOptions &options) {

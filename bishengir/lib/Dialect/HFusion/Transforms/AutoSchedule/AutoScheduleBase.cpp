@@ -41,6 +41,7 @@
 #include "bishengir/Dialect/Transform/IR/TransformOps.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
+#include "bishengir/Target/ABI/Tiling.h"
 #include "bishengir/Transforms/Passes.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Index/IR/IndexDialect.h"
@@ -1093,14 +1094,10 @@ SchedulerBase::applyTensorResultToOutParamsPass(func::FuncOp target) {
 }
 
 LogicalResult SchedulerBase::applyPackTilingDataPass(func::FuncOp target) {
-  PassManager pm(getContext());
-  SmallVector<std::string> includeSymbols = {target.getSymName().str()};
-  PackTilingDataOptions packTilingDataOptions;
-  packTilingDataOptions.includeSymbols = includeSymbols;
-  pm.addPass(hfusion::createPackTilingDataPass(packTilingDataOptions));
-  if (failed(pm.run(getModule())))
-    return failure();
-  return success();
+  SmallVector<std::string> symbols = {target.getSymName().str()};
+  bishengir::abi::PackTilingDataOptions options;
+  options.includeSymbols = symbols;
+  return bishengir::abi::packTilingData(getModule(), options);
 }
 
 LogicalResult SchedulerBase::applyCSEAndCanonicalizePass(
@@ -1165,6 +1162,11 @@ struct AutoSchedulePass : public impl::AutoScheduleBase<AutoSchedulePass> {
 public:
   explicit AutoSchedulePass(const AutoScheduleOptions &options)
       : AutoScheduleBase(options) {}
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    AutoScheduleBase::getDependentDialects(registry);
+    bishengir::abi::createPackTilingDataPass()->getDependentDialects(registry);
+  }
 
   void runOnOperation() override;
 
