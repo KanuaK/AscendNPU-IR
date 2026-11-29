@@ -134,6 +134,10 @@ SIMT 分支在共享内存布局仍可调整时选择 swizzle（P12），再生�
 
 ## 4. 代码模块、接口与单元测试
 
+![按六项编译职责对照 GitCode 基线与重构分支的代码目录](../../images/developer_guide/compiler-module-organization-zh.svg)
+
+上游的 `Reduction.cpp` 同时匹配 `linalg.reduce` 和 `hfusion.reduce_with_index`。重构后，两条规则分别位于 `Conversion/ToHIVM` 和 `Compat/HFusion`，标准映射因此可以独立链接和测试。[上游归约映射](https://gitcode.com/Ascend/AscendNPU-IR/blob/7f3319dbf6c20708188f5e69746fc9beabecf760/bishengir/lib/Conversion/HFusionToHIVM/Reduction.cpp#L246) · [标准映射](../../../../bishengir/lib/Conversion/ToHIVM/Reduction.cpp) · [兼容映射](../../../../bishengir/lib/Compat/HFusion/Reduction.cpp)
+
 建议沿用 MLIR 项目的目录约定。下表中的路径相对 `bishengir/lib/`，是拟议的代码归属。方言定义放在 `Dialect/`，目标事实放在 `Target/`，改变表示的 pattern 放在 `Conversion/`，同一表示上的分析和优化放在 `Analysis/`、`Transforms/`。表内并列的小单元可以在同一库内分别测试，初期无需为每个 pass 单建一个库。
 
 ### 4.1 计算、分块和设备映射

@@ -1,0 +1,182 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1260" height="1011" viewBox="0 0 1260 1011" role="img" aria-labelledby="title description" lang="zh-CN">
+  <title id="title">AscendNPU-IR 重构前后的代码模块组织</title>
+  <desc id="description">从 GitCode 7f3319db 到重构分支 f901e7bf，按编译入口、算子映射、图与设备转换、缓冲与流水、启动与链接、扩展六组职责横向对照实际代码目录。标准 Linalg 与旧 HFusion 的设备映射分开，存储、调度和同步各有代码入口。</desc>
+  <style>
+    text { font-family: "Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif; }
+    .title { fill: #162e35; font-size: 37px; font-weight: 700; }
+    .subtitle { fill: #425a61; font-size: 19px; }
+    .axis { fill: #40545b; font-size: 18px; font-weight: 700; }
+    .head-old, .head-new { font-size: 25px; font-weight: 700; }
+    .head-old { fill: #6b492c; }
+    .head-new { fill: #095b55; }
+    .revision { fill: #4c5e61; font-size: 17px; }
+    .role { fill: #193840; font-size: 21px; font-weight: 700; }
+    .old-code, .new-code { font-family: "DejaVu Sans Mono","SFMono-Regular",Consolas,monospace; font-size: 19px; }
+    .old-code { fill: #61452e; }
+    .new-code { fill: #075950; }
+    .detail { fill: #314b51; font-size: 17px; }
+    .footer-label { fill: #163b41; font-size: 19px; font-weight: 700; }
+    .footer { fill: #304f56; font-size: 18px; }
+    </style>
+  <rect x="0" y="0" width="1260" height="1011" rx="0" fill="#ffffff" />
+  <text x="36" y="59" class="title">AscendNPU-IR 重构前后的代码模块组织</text>
+  <text x="38" y="96" class="subtitle">箭头连接同一项职责在两个版本中的主要代码位置。路径均相对 bishengir/lib/。</text>
+  <text x="38" y="149" class="axis">编译职责</text>
+  <text x="219" y="149" class="head-old">重构前</text>
+  <text x="652" y="148" class="revision" text-anchor="end">GitCode · 7f3319db</text>
+  <path d="M 204 164 H 666" fill="none" stroke="#cbaf8d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  <text x="737" y="149" class="head-new">重构后</text>
+  <text x="1210" y="148" class="revision" text-anchor="end">GitHub fork · f901e7bf</text>
+  <path d="M 722 164 H 1224" fill="none" stroke="#7caaa0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  <g>
+    <title>编译入口</title>
+    <text x="38" y="230.0" class="role">编译入口</text>
+    <rect x="204" y="177" width="462" height="92" rx="9" fill="#f7f3ed" />
+    <text x="219" y="203.0" class="old-code">Tools/</text>
+    <path d="M 226 211.0 V 252.0" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 226 225.0 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="230.0" class="old-code">bishengir-compile/</text>
+    <text x="462.9" y="230.0" class="detail">选择和组装编译流程</text>
+    <path d="M 226 252.0 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="257.0" class="old-code">RetriablePassManager/</text>
+    <text x="497.2" y="257.0" class="detail">资源不足时重试</text>
+    <rect x="722" y="177" width="502" height="92" rx="9" fill="#edf6f3" />
+    <text x="737" y="203.0" class="new-code">Compiler/</text>
+    <text x="854.0" y="203.0" class="detail">输入选路与编译调用</text>
+    <path d="M 744 211.0 V 225.0" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 744 225.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="230.0" class="new-code">Retry/</text>
+    <text x="843.6" y="230.0" class="detail">处理资源失败与重试</text>
+    <text x="737" y="257.0" class="new-code">Frontend/</text>
+    <text x="854.0" y="257.0" class="detail">导入 Triton 参数与调试调用</text>
+    <path d="M 677 223.0 h 31 m -8 -6 l 8 6 -8 6" fill="none" stroke="#69807f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g>
+    <title>算子映射</title>
+    <text x="38" y="318.5" class="role">算子映射</text>
+    <rect x="204" y="279" width="462" height="65" rx="9" fill="#f7f3ed" />
+    <text x="219" y="305.0" class="old-code">Conversion/HFusionToHIVM/</text>
+    <path d="M 226 313.0 V 327.0" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 226 327.0 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="332.0" class="old-code">Reduction.cpp</text>
+    <text x="405.7" y="332.0" class="detail">同时匹配标准和 HFusion 归约</text>
+    <rect x="722" y="279" width="502" height="65" rx="9" fill="#edf6f3" />
+    <text x="737" y="305.0" class="new-code">Conversion/ToHIVM/</text>
+    <text x="956.9" y="305.0" class="detail">映射标准算子</text>
+    <text x="737" y="332.0" class="new-code">Compat/HFusion/</text>
+    <text x="922.6" y="332.0" class="detail">映射旧 HFusion 算子</text>
+    <path d="M 677 311.5 h 31 m -8 -6 l 8 6 -8 6" fill="none" stroke="#69807f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g>
+    <title>图、设备与向量函数</title>
+    <text x="38" y="405.5" class="role">图、设备与</text>
+    <text x="38" y="435.5" class="role">向量函数</text>
+    <rect x="204" y="354" width="462" height="119" rx="9" fill="#f7f3ed" />
+    <text x="219" y="393.5" class="old-code">Dialect/</text>
+    <path d="M 226 401.5 V 442.5" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 226 415.5 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="420.5" class="old-code">HFusion/</text>
+    <text x="348.5" y="420.5" class="detail">图融合、分块和 VF 参数整理</text>
+    <path d="M 226 442.5 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="447.5" class="old-code">HIVM/</text>
+    <text x="314.2" y="447.5" class="detail">分核、搬运与向量化</text>
+    <rect x="722" y="354" width="502" height="119" rx="9" fill="#edf6f3" />
+    <text x="737" y="380.0" class="new-code">Transforms/</text>
+    <path d="M 744 388.0 V 456.0" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 744 402.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="407.0" class="new-code">Tensor/</text>
+    <text x="855.1" y="407.0" class="detail">图融合与分块的阶段入口</text>
+    <path d="M 744 429.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="434.0" class="new-code">Device/</text>
+    <text x="855.1" y="434.0" class="detail">搬运、布局与分核的阶段入口</text>
+    <path d="M 744 456.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="461.0" class="new-code">Vector/</text>
+    <text x="855.1" y="461.0" class="detail">VF 合并与参数整理</text>
+    <path d="M 677 413.5 h 31 m -8 -6 l 8 6 -8 6" fill="none" stroke="#69807f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g>
+    <title>缓冲、流水与同步</title>
+    <text x="38" y="561.5" class="role">缓冲、流水</text>
+    <text x="38" y="591.5" class="role">与同步</text>
+    <rect x="204" y="483" width="462" height="173" rx="9" fill="#f7f3ed" />
+    <text x="219" y="536.0" class="old-code">Dialect/HIVM/</text>
+    <path d="M 226 544.0 V 612.0" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 226 558.0 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="563.0" class="old-code">Transforms/PlanMemory.cpp</text>
+    <text x="543.0" y="563.0" class="detail">内存规划</text>
+    <path d="M 226 585.0 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="590.0" class="old-code">Utils/PipeSchedule/Alg/Sms/</text>
+    <text x="565.9" y="590.0" class="detail">流水排布</text>
+    <path d="M 226 612.0 h 10" fill="none" stroke="#bbab98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="243" y="617.0" class="old-code">Transforms/GraphSyncSolver/</text>
+    <text x="565.9" y="617.0" class="detail">同步求解</text>
+    <rect x="722" y="483" width="502" height="173" rx="9" fill="#edf6f3" />
+    <text x="737" y="509.0" class="new-code">Transforms/</text>
+    <path d="M 744 517.0 V 612.0" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 744 531.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="536.0" class="new-code">Bufferization/</text>
+    <text x="935.2" y="536.0" class="detail">缓冲化入口</text>
+    <path d="M 744 558.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="563.0" class="new-code">Schedule/</text>
+    <text x="878.0" y="563.0" class="detail">流水排布</text>
+    <path d="M 744 585.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="590.0" class="new-code">Memory/</text>
+    <text x="855.1" y="590.0" class="detail">物理占用、偏移与复用</text>
+    <path d="M 744 612.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="617.0" class="new-code">Sync/</text>
+    <text x="832.2" y="617.0" class="detail">核内与跨核同步入口</text>
+    <text x="737" y="644.0" class="new-code">Analysis/Access/</text>
+    <text x="934.0" y="644.0" class="detail">buffer 别名与切片重叠</text>
+    <path d="M 677 569.5 h 31 m -8 -6 l 8 6 -8 6" fill="none" stroke="#69807f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g>
+    <title>启动与链接</title>
+    <text x="38" y="719.0" class="role">启动与链接</text>
+    <rect x="204" y="666" width="462" height="92" rx="9" fill="#f7f3ed" />
+    <text x="219" y="692.0" class="old-code">Dialect/HFusion/Transforms/</text>
+    <text x="541.9" y="692.0" class="detail">tiling 打包</text>
+    <text x="219" y="719.0" class="old-code">Dialect/HIVM/Transforms/</text>
+    <text x="507.6" y="719.0" class="detail">workspace 回调</text>
+    <text x="219" y="746.0" class="old-code">Tools/hivmc/</text>
+    <text x="370.3" y="746.0" class="detail">生成设备链接命令</text>
+    <rect x="722" y="666" width="502" height="92" rx="9" fill="#edf6f3" />
+    <text x="737" y="692.0" class="new-code">Target/</text>
+    <path d="M 744 700.0 V 741.0" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 744 714.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="719.0" class="new-code">ABI/</text>
+    <text x="820.8" y="719.0" class="detail">tiling 打包、workspace 与启动参数</text>
+    <path d="M 744 741.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="746.0" class="new-code">CodeGen/</text>
+    <text x="866.5" y="746.0" class="detail">设备对象链接</text>
+    <path d="M 677 712.0 h 31 m -8 -6 l 8 6 -8 6" fill="none" stroke="#69807f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g>
+    <title>算子、通信与采集扩展</title>
+    <text x="38" y="819.5" class="role">算子、通信</text>
+    <text x="38" y="849.5" class="role">与采集扩展</text>
+    <rect x="204" y="768" width="462" height="119" rx="9" fill="#f7f3ed" />
+    <text x="219" y="807.5" class="old-code">Dialect/HIVM/</text>
+    <text x="381.7" y="807.5" class="detail">自定义算子操作数绑定</text>
+    <text x="219" y="834.5" class="old-code">Tools/hivmc/</text>
+    <text x="370.3" y="834.5" class="detail">SHMEM 符号识别</text>
+    <text x="219" y="861.5" class="old-code">Conversion/ProtonToHIVM/</text>
+    <text x="507.6" y="861.5" class="detail">Proton 区间规划</text>
+    <rect x="722" y="768" width="502" height="119" rx="9" fill="#edf6f3" />
+    <text x="737" y="794.0" class="new-code">Extensions/</text>
+    <path d="M 744 802.0 V 870.0" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 744 816.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="821.0" class="new-code">Custom/</text>
+    <text x="855.1" y="821.0" class="detail">自定义算子操作数绑定</text>
+    <path d="M 744 843.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="848.0" class="new-code">Distributed/</text>
+    <text x="912.3" y="848.0" class="detail">SHMEM 符号识别</text>
+    <path d="M 744 870.0 h 10" fill="none" stroke="#79a298" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="761" y="875.0" class="new-code">Instrumentation/</text>
+    <text x="958.0" y="875.0" class="detail">Proton 区间规划</text>
+    <path d="M 677 827.5 h 31 m -8 -6 l 8 6 -8 6" fill="none" stroke="#69807f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <rect x="36" y="905" width="1188" height="78" rx="10" fill="#edf1f2" />
+  <text x="53" y="935" class="footer-label">仍在方言库中的实现</text>
+  <text x="53" y="963" class="footer">HFusion 继续提供图融合和 Host tiling 策略。HIVM 继续提供向量化与底层同步求解。完整 CLI 仍链接 HFusion。</text>
+</svg>
